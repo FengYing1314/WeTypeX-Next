@@ -256,8 +256,8 @@ stdenv.mkDerivation {
   '';
 
   meta = {
-    description = "Fcitx5 compatibility layer for the WeType macOS input engine";
-    homepage = "https://github.com/panxuc/fcitx5-wetypex";
+    description = "WeTypeX-Next: Fcitx5 compatibility layer for the WeType macOS input engine";
+    homepage = "https://github.com/FengYing1314/WeTypeX-Next";
     license = with lib.licenses; [
       mit
       isc

@@ -1,5 +1,5 @@
 name: 发布
-run-name: WeTypeX release ${{ inputs.tag || github.ref_name }}${{ inputs.only_aur && ' (AUR only)' || '' }}${{ inputs.dry_run && ' (validation only)' || '' }}
+run-name: WeTypeX-Next release ${{ inputs.tag || github.ref_name }}${{ inputs.only_aur && ' (AUR only)' || '' }}${{ inputs.dry_run && ' (validation only)' || '' }}
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
@@ -16,7 +16,7 @@ on:
         required: true
         type: string
       only_aur:
-        description: Skip package builds and only publish AUR metadata
+        description: Only sync AUR metadata for an existing release (requires AUR maintainership)
         required: false
         default: false
         type: boolean
@@ -173,7 +173,7 @@ jobs:
 
   aur:
     needs: release
-    if: ${{ always() && !inputs.dry_run && (inputs.only_aur || needs.release.result == 'success') }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.only_aur && !inputs.dry_run }}
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     env:

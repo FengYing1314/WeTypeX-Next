@@ -105,7 +105,7 @@ def download_api(path, output, limit, accept='application/octet-stream'):
     request = urllib.request.Request(
         'https://api.github.com/repos/' + os.environ['GITHUB_REPOSITORY'] + path,
         headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
-                 'Accept': accept, 'User-Agent': 'WeTypeX release publisher',
+                 'Accept': accept, 'User-Agent': 'WeTypeX-Next release publisher',
                  'X-GitHub-Api-Version': '2022-11-28'})
     output.seek(0)
     output.truncate()
@@ -169,8 +169,8 @@ def recover(run_id, tag, sha, output, cache):
     if (run['path'] != '.github/workflows/release.yml' or
             run.get('head_repository', {}).get('full_name', '').lower() != repository or
             run['event'] not in ('push', 'workflow_dispatch') or
-            run['display_title'] not in ('WeTypeX release ' + tag,
-                                         'WeTypeX release ' + tag + ' (validation only)')):
+            run['display_title'] not in ('WeTypeX-Next release ' + tag,
+                                         'WeTypeX-Next release ' + tag + ' (validation only)')):
         raise ValueError('artifact run is not the requested repository release')
     main = get('/git/ref/heads/main')['object']['sha']
     if get('/compare/' + run['head_sha'] + '...' + main)['status'] not in ('identical', 'ahead'):
@@ -329,7 +329,7 @@ def publish(directory, tag, sha, dry_run):
         return
     if not release:
         try:
-            release = api('/releases', 'POST', dict(tag_name=tag, name='WeTypeX ' + tag[1:],
+            release = api('/releases', 'POST', dict(tag_name=tag, name='WeTypeX-Next ' + tag[1:],
                                                   draft=True, generate_release_notes=True))
         except OSError:
             release = find_release(tag)

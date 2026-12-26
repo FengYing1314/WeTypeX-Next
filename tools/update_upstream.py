@@ -150,7 +150,7 @@ def api(path, method='GET', data=None):
     request = urllib.request.Request('https://api.github.com/repos/' + repository + path,
         method=method, data=None if data is None else json.dumps(data).encode(), headers={
             'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
-            'Accept': 'application/vnd.github+json', 'User-Agent': 'WeTypeX upstream updater',
+            'Accept': 'application/vnd.github+json', 'User-Agent': 'WeTypeX-Next upstream updater',
             'X-GitHub-Api-Version': '2022-11-28', 'Content-Type': 'application/json'})
     with urllib.request.urlopen(request, timeout=60) as response:
         content = response.read(4 * 1024 * 1024 + 1)
@@ -309,7 +309,7 @@ def release_complete(tag):
 
 def release_runs(tag):
     return [row for row in pages('/actions/workflows/release.yml/runs', 'workflow_runs')
-            if row['display_title'] == 'WeTypeX release ' + tag]
+            if row['display_title'] == 'WeTypeX-Next release ' + tag]
 
 
 def request_release(tag):

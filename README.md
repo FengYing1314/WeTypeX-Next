@@ -3,10 +3,10 @@
   <img src="data/icons/hicolor/256x256/apps/fcitx5-wetypex.png" width="112" alt="WeTypeX 图标">
 </p>
 
-<h1 align="center">WeTypeX</h1>
+<h1 align="center">WeTypeX-Next</h1>
 
 <p align="center">
-  在 Linux 上通过 Fcitx5 使用微信输入法的兼容项目。
+  在 Linux 上通过 Fcitx5 使用微信输入法。基于 WeTypeX，由社区独立维护。
 </p>
 
 <p align="center">
@@ -15,20 +15,27 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT 许可证"></a>
 </p>
 
-> [!IMPORTANT]
-> 可能包含微信输入法官方服务的遥测。
+<p align="center">
+  <a href="docs/installation.md#从源码构建">源码构建</a> ·
+  <a href="docs/README.md">使用文档</a> ·
+  <a href="https://github.com/FengYing1314/WeTypeX-Next/releases">版本发布</a> ·
+  <a href="https://github.com/FengYing1314/WeTypeX-Next/issues">问题反馈</a> ·
+  <a href="https://github.com/FengYing1314/WeTypeX-Next/discussions">社区讨论</a>
+</p>
+
+> [!NOTE]
+> **WeTypeX-Next 尚未发布首个正式版。** 目前可[从源码构建](docs/installation.md#从源码构建)。仓库中继承的 Git 标签记录了原项目的版本历史，其他仓库的同名安装包由各自的维护者发布。
+
+## 项目来源与维护
+
+[panxuc](https://github.com/panxuc) 创建了 [WeTypeX](https://github.com/panxuc/fcitx5-wetypex)，让 Linux 用户可以在 Fcitx5 中使用微信输入法的原版核心。原项目于 2026 年 12 月 14 日宣布停止开发和维护。感谢 panxuc 和每一位贡献者，也感谢帮助[恢复提交历史](https://github.com/FengYing1314/fcitx5-wetypex/pull/2)的社区成员。
+
+我们从原项目停更前的[最后一次提交](https://github.com/FengYing1314/WeTypeX-Next/commit/4fa35324affddfacb7ea13fa92b34a927056d80c)继续开发，保留原始提交、作者署名和 [MIT 许可](LICENSE)。我们会改进日常输入体验，适配不同的 Linux 桌面和新版输入核心，并维护安装包与更新渠道。欢迎其他维护分支的开发者一起讨论问题、分享修复。
+
+WeTypeX-Next 由社区独立维护和发布，与原作者及腾讯均无隶属关系。为兼容已有安装，软件包名仍为 `fcitx5-wetypex`，Fcitx5 中的输入法名称仍为 **WeTypeX**，配置和用户数据目录保持不变。
 
 > [!IMPORTANT]
-> 目前处于早期开发阶段，许多功能尚未经过测试。
-
-> [!IMPORTANT]
-> WeTypeX 是一个非官方的第三方开源项目，仅供个人学习交流使用，请于下载后 24 小时内删除。
->
-> 本项目并非由腾讯公司（Tencent）或其关联公司开发、维护或认可。本项目中提及的“微信输入法”及其相关商标、标识均为腾讯公司（Tencent）的注册商标或财产。本项目的存在不意味着与腾讯公司（Tencent）存在任何关联、合作关系，也不代表腾讯公司（Tencent）对本项目有任何形式的认可或背书。
->
-> 本项目的开发者尊重他人的知识产权。本项目仅旨在实现技术上的兼容与互通，不包含、不复制、不传播任何微信输入法的专有代码、二进制文件或受版权保护的资源。用户在使用本项目的过程中，需自行获取并遵守微信输入法官方软件的使用条款与许可协议。任何单位或个人如认为本项目中包含的内容（包括但不限于代码、文档、配置信息等）可能涉嫌侵犯其合法权益（包括但不限于著作权、商标权、专利权等），请及时[联系项目维护者](mailto:panxuc@panxuc.com)。项目维护者在收到通知后，将在合理期限内移除、下架或断开被控侵权内容的访问链接。
->
-> 您使用本项目资料的风险完全由您自行承担。开发者不保证本项目资料的功能不会中断或没有错误，不保证缺陷会被修正，也不保证本项目资料兼容所有系统环境。
+> 本项目只分发开源适配层。使用前请阅读并遵守微信输入法的许可协议。原版运行时由用户从腾讯官方渠道获取，联网服务可能包含遥测。各功能的验证情况和限制见[功能状态](docs/feature-status.md)。
 
 ## 功能概览
 
@@ -50,10 +57,10 @@
 
 ## 工作方式
 
-WeTypeX 由两部分组成：
+WeTypeX-Next 将开源适配层与原版运行时分开安装。
 
 - **适配层**：本仓库构建的开源软件包，包括 Fcitx5 插件、ABI 兼容宿主、设置界面和辅助命令。由包管理器或 Nix 安装。
-- **原版运行时**：首次设置时从微信输入法官方下载服务获取的专有组件，校验 SHA-256 后保存在用户目录。WeTypeX 的源码包和软件包都不含这些二进制文件或资源。
+- **原版运行时**：首次设置时从微信输入法官方下载服务获取的专有组件，校验 SHA-256 后保存在用户目录。WeTypeX-Next 的源码包和软件包都不含这些二进制文件或资源。
 
 当前默认原版输入核心为 3.0.3.697；隔空传送模块、语音 VAD 和界面资源继续取自经过验证的 2.2.3.657 安装包。可选离线语音另行下载官方识别模型。设置中的“原版输入核心”版本只表示核心，适配层版本独立显示。
 
@@ -75,16 +82,16 @@ WeTypeX 插件 ────────── 候选、预编辑、快捷键、�
 
 ## 安装
 
-Flatpak 版 Fcitx5 用户可使用 [WeTypeX 扩展](docs/flatpak.md)，目前提供开发构建和 CI 安装包。
+- **从源码构建**可按[安装指南](docs/installation.md#从源码构建)准备依赖。NixOS 用户请使用[本仓库的 flake](docs/installation.md#nixos)。
+- **测试构建**见 [GitHub Actions](https://github.com/FengYing1314/WeTypeX-Next/actions/workflows/build.yml)。使用 Flatpak 版 Fcitx5 时，请参阅[扩展安装说明](docs/flatpak.md)。
+- **正式安装包**以[本仓库的 Releases](https://github.com/FengYing1314/WeTypeX-Next/releases) 为准。下载前请确认仓库名、发行版和 CPU 架构。当前没有由本项目维护的 AUR 软件包。
 
-从 [GitHub Releases](https://github.com/panxuc/fcitx5-wetypex/releases/latest) 下载与系统和架构匹配的软件包。下列示例使用 x86-64 文件名，ARM64 文件名在注释中给出。
+下列命令仅演示各格式的安装方法。请先取得对应软件包，再将示例中的文件名替换为实际文件名。
 
 ### Arch Linux
 
 ```bash
 sudo pacman -U ./fcitx5-wetypex-3.0.3.697-3-x86_64.pkg.tar.zst   # ARM64: ...-aarch64.pkg.tar.zst
-# 或从 AUR 在本机构建
-paru -S fcitx5-wetypex
 ```
 
 ### Debian 与 Ubuntu
@@ -173,9 +180,9 @@ fcitx5-wetypex-account sync-now          # 请求同步个人词库与常用语
 
 ## 更新
 
-更新分为两层：
+旧版 WeTypeX 和其他维护分支的更新器仍使用各自的更新源。切换到 WeTypeX-Next 需要先手动安装本仓库构建的适配层。
 
-- **适配层**由包管理器管理。开启“有新版本时自动更新”后，WeTypeX 每天最多检查一次 GitHub Release，下载并校验对应软件包，再通过系统授权界面安装。Nix 用户通过 Nix 配置更新适配层。
+- **适配层**由包管理器管理。开启“有新版本时自动更新”后，WeTypeX-Next 默认每天检查一次[本仓库的正式版本](https://github.com/FengYing1314/WeTypeX-Next/releases)，下载并校验对应软件包，再通过系统授权界面安装。Nix 用户通过 Nix 配置更新适配层。
 - **原版运行时**在用户目录中更新，无需管理员授权。WeTypeX 只准备适配层兼容清单中列出的版本，并在输入、语音和请求结束后切换。
 
 首次升级到支持运行时热更新的适配层后，需要按上文方法重启一次 Fcitx5。手动更新、回退、清理和离线导入见[运行时更新、回退与清理](docs/runtime-updates.md)。
@@ -218,10 +225,14 @@ fcitx5-diagnose | less
 
 ## 参与开发
 
-提交问题时请附上发行版、架构、桌面环境、显示协议、Fcitx5 版本和去除隐私信息后的日志。代码与文档要求见[贡献指南](CONTRIBUTING.md)，安全问题请按[安全策略](SECURITY.md)私密报告。
+- [报告问题或提交具体功能建议](https://github.com/FengYing1314/WeTypeX-Next/issues/new/choose)时，请附上安装来源、版本或提交号、系统环境及复现步骤。请先移除日志中的账户、设备码、剪贴板和输入内容。
+- 使用疑问、桌面配置和维护方向欢迎在 [Discussions](https://github.com/FengYing1314/WeTypeX-Next/discussions) 交流。
+- 提交代码或文档前请阅读[贡献指南](CONTRIBUTING.md)。安全问题请按[安全策略](SECURITY.md)私密报告。
 
 ## 许可与声明
 
-WeTypeX 自有适配代码使用 [MIT License](LICENSE)。libkqueue 等第三方组件保留各自的上游许可。原版程序、词典、模型、界面资源、服务和商标归各自权利人所有，不受本项目许可证覆盖；详见 [NOTICE](NOTICE)。
+WeTypeX-Next 沿用原项目的 [MIT License](LICENSE)。libkqueue 等第三方组件保留各自的上游许可。原版程序、词典、模型、界面资源、服务和商标归各自权利人所有，不受本项目许可证覆盖；详见 [NOTICE](NOTICE)。
 
-WeTypeX 调用官方服务完成账户、同步和联网功能，不提供绕过账户验证、伪造同步状态或替代官方服务的实现。上游协议、接口和服务可能随时变化。
+本项目未经腾讯或其关联公司授权或背书。项目调用官方服务完成账户、同步和联网功能，不提供绕过账户验证、伪造同步状态或替代官方服务的实现。上游协议、接口和服务可能随时变化。
+
+如对本仓库的内容有权利方面的疑问，请[联系 WeTypeX-Next 维护者](https://github.com/FengYing1314/WeTypeX-Next/issues)。请勿在公开页面提交个人资料或敏感文件。

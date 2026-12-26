@@ -74,7 +74,7 @@ LayerShellQt 或合成器协议不可用时，快捷栏使用 Fcitx 原生候选
 
 ## 快捷键冲突
 
-Hyprland 常用 `Super` 作为窗口管理修饰键，而 WeTypeX 默认的语音快捷键包含 `Super`（`Win`）。按键被 Hyprland 截获时，可在 WeTypeX 设置中改用 `Ctrl + Alt` 等组合，或调整 Hyprland 的按键绑定。普通输入、候选和 V 快捷栏不受影响。
+Hyprland 常用 `Super` 作为窗口管理修饰键，而 WeTypeX 默认的语音快捷键包含 `Super`（`Win`）。按键被 Hyprland 截获时，可在 WeTypeX-Next 设置中改用 `Ctrl + Alt` 等组合，或调整 Hyprland 的按键绑定。普通输入、候选和 V 快捷栏不受影响。
 
 ## Hyprland 0.52–0.54
 

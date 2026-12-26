@@ -952,7 +952,7 @@ public:
     QObject::connect(operation_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
       if (error == QProcess::FailedToStart) {
         models_->setEnabled(true);
-        progress_->setVisible(false); status_->setText("无法启动语音组件，请重新安装 WeTypeX");
+        progress_->setVisible(false); status_->setText("无法启动语音组件，请重新安装 WeTypeX-Next");
         download_->setText("重试"); remove_->setEnabled(false);
       }
     });
@@ -983,7 +983,7 @@ public:
         });
     QObject::connect(probe_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
       if (error == QProcess::FailedToStart) {
-        status_->setText("无法启动语音组件，请重新安装 WeTypeX"); download_->setEnabled(false); remove_->setEnabled(false);
+        status_->setText("无法启动语音组件，请重新安装 WeTypeX-Next"); download_->setEnabled(false); remove_->setEnabled(false);
       }
     });
     auto *timer = new QTimer(this); timer->setInterval(3000);
@@ -1178,7 +1178,7 @@ int main(int argc, char **argv) {
 
   Window window;
   window.setObjectName("windowSurface");
-  window.setWindowTitle("WeTypeX");
+  window.setWindowTitle("WeTypeX-Next");
   auto *root = new QHBoxLayout(&window);
   root->setContentsMargins(0, 0, 0, 0);
   root->setSpacing(0);
@@ -1201,7 +1201,7 @@ int main(int argc, char **argv) {
   logo->setFixedSize(24, 24);
   logo->setPixmap(appIcon().pixmap(24, 24));
   brandLayout->addWidget(logo);
-  auto *brand = new QLabel("WeTypeX");
+  auto *brand = new QLabel("WeTypeX-Next");
   brand->setObjectName("brand");
   brandLayout->addWidget(brand);
   brandLayout->addStretch();
@@ -2096,7 +2096,7 @@ int main(int argc, char **argv) {
   aboutLogo->setAlignment(Qt::AlignCenter);
   about.body->addSpacing(25);
   about.body->addWidget(aboutLogo);
-  auto *aboutName = new QLabel("WeTypeX");
+  auto *aboutName = new QLabel("WeTypeX-Next");
   aboutName->setAlignment(Qt::AlignCenter);
   aboutName->setStyleSheet("font-size:22px;background:transparent;");
   about.body->addWidget(aboutName);
@@ -2109,7 +2109,7 @@ int main(int argc, char **argv) {
   feedback->setStyleSheet("border:0;background:transparent;");
   QObject::connect(feedback, &QToolButton::clicked, [] {
     QDesktopServices::openUrl(
-        QUrl("https://github.com/panxuc/fcitx5-wetypex/issues"));
+        QUrl("https://github.com/FengYing1314/WeTypeX-Next/issues"));
   });
   auto *checkUpdates = new QPushButton("检查更新");
   checkUpdates->setObjectName("checkAdapterUpdates");
@@ -2140,6 +2140,8 @@ int main(int argc, char **argv) {
       updateStatus->setText("无法检查更新，请稍后重试。");
     } else if (state == "managed") {
       updateStatus->setText("此安装由发行渠道管理，请在包管理器中检查更新。");
+    } else if (state == "unpublished") {
+      updateStatus->setText("WeTypeX-Next 暂无公开发布的适配层版本。");
     } else if (state == "current") {
       updateStatus->setText("当前已是最新版本。");
     } else if (state == "available" && result.value("source").toString() == "apt") {
@@ -2162,7 +2164,7 @@ int main(int argc, char **argv) {
   QObject::connect(viewRelease, &QPushButton::clicked, [=] {
     const auto latest = viewRelease->property("releaseVersion").toString();
     QDesktopServices::openUrl(
-        QUrl("https://github.com/panxuc/fcitx5-wetypex/releases/tag/v" + latest));
+        QUrl("https://github.com/FengYing1314/WeTypeX-Next/releases/tag/v" + latest));
   });
   about.body->addWidget(rowsCard(
       {row("有新版本时自动更新", {},
@@ -2280,8 +2282,8 @@ int main(int argc, char **argv) {
   refreshRuntime();
   about.body->addStretch();
   auto *copyright =
-      new QLabel("WeTypeX 社区项目\n原版核心及相关商标归其权利人所有\n"
-                 "WeTypeX 与腾讯无隶属关系");
+      new QLabel("WeTypeX-Next 基于 WeTypeX 独立维护\n原版核心及相关商标归其权利人所有\n"
+                 "本项目与腾讯无隶属关系");
   copyright->setObjectName("rowSubtitle");
   copyright->setAlignment(Qt::AlignCenter);
   about.body->addWidget(copyright);

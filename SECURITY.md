@@ -2,7 +2,7 @@
 
 ## 报告漏洞
 
-请使用 GitHub Security Advisory 的私密报告功能提交安全问题。可利用的漏洞细节、账户令牌、设备码以及包含私人输入的数据不要发布在公开 Issue 中。
+请通过 [WeTypeX-Next 私密漏洞报告](https://github.com/FengYing1314/WeTypeX-Next/security/advisories/new)联系本仓库维护者。可利用的漏洞细节、账户令牌、设备码以及包含私人输入的数据不要发布在公开 Issue 中。
 
 报告中请说明：
 

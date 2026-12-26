@@ -1,5 +1,5 @@
 {
-  description = "WeTypeX Fcitx5 input method";
+  description = "WeTypeX-Next Fcitx5 input method";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

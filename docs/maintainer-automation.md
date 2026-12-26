@@ -19,7 +19,7 @@
 - **仓库变量** `WETYPEX_UPSTREAM_AUTOMATION`：决定自动化模式，默认未设置，即关闭。
 - **允许 GitHub Actions 创建 Pull Request**：在仓库设置“Actions → General → Workflow permissions”中开启。`pr` 和 `release` 模式开启 PR 时需要它。
 - **`main` 的推送规则**：完成流程用 `GITHUB_TOKEN` 向 `main` 快进推送已验证的提交，并创建 `v*` 标签。若为 `main` 或标签配置了分支保护或规则集，需要允许 GitHub Actions 执行这两项操作。
-- **凭据**：GitHub 侧的全部操作使用工作流自带的 `GITHUB_TOKEN`，无需个人访问令牌或部署密钥。发布到 AUR 需要仓库机密 `AUR_SSH_PRIVATE_KEY`。
+- **凭据**：GitHub 侧的全部操作使用工作流自带的 `GITHUB_TOKEN`，无需个人访问令牌或部署密钥。AUR 同步独立于自动发布，需取得维护权并配置仓库机密后[手动触发](distribution.md#单独同步-aur)。
 
 ## 模式
 

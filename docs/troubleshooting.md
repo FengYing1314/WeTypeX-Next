@@ -9,7 +9,7 @@ fcitx5-wetypex-account network-info
 fcitx5-diagnose | less
 ```
 
-提交 Issue 时请附上发行版、架构、桌面环境、显示协议、Fcitx5 版本和上述输出，并删除其中的账户标识、设备码、传输码和私人文本。
+[提交 Issue](https://github.com/FengYing1314/WeTypeX-Next/issues/new/choose) 时请注明软件包来源或构建使用的提交号，并附上发行版、架构、桌面环境、显示协议、Fcitx5 版本和上述输出，并删除其中的账户标识、设备码、传输码和私人文本。
 
 ## 安装与加载
 

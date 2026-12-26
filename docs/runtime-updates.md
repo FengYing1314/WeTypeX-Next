@@ -111,7 +111,9 @@ fcitx5-wetypex-setup --update --version <版本> --download --accept-upstream-li
 
 ### 适配层软件包的选择与校验
 
-更新器读取项目的 GitHub Release 列表，跳过草稿和预发布版本，只考虑同时包含本机软件包和 `SHA256SUMS` 的完整发布，从中选择版本号最高的一个。因此重建历史版本或尚未上传完成的发布不会影响选择。本机软件包按 `/etc/os-release` 的发行版类型（Arch、Debian/Ubuntu、Fedora）和 CPU 架构确定；Debian 系 glibc 低于 2.35 时选择 legacy deb。
+本仓库构建的更新器默认查询 [WeTypeX-Next Releases](https://github.com/FengYing1314/WeTypeX-Next/releases)。如果公开列表为空，设置页会提示暂无公开版本，后台按正常周期再检查。旧安装使用原有更新源，切换维护分支需要手动安装一次目标适配层。
+
+更新器跳过草稿和预发布版本，只考虑同时包含本机软件包和 `SHA256SUMS` 的完整发布，从中选择版本号最高的一个。因此重建历史版本或尚未上传完成的发布不会影响选择。本机软件包按 `/etc/os-release` 的发行版类型（Arch、Debian/Ubuntu、Fedora）和 CPU 架构确定；Debian 系 glibc 低于 2.35 时选择 legacy deb。
 
 下载前，更新器先取得 `SHA256SUMS` 中该软件包的 SHA-256；缓存中已有散列相符的同名软件包时直接复用，否则下载并核对，不符即丢弃。通过核对的软件包保存在 `~/.cache/fcitx5-wetypex/updates/`，同一软件包成功提示后只通知一次。
 

@@ -4,12 +4,11 @@
 
 ## 选择发行格式
 
-每个正式版本同时提供 x86-64 与 ARM64 两种架构的以下格式。
+WeTypeX-Next 支持 x86-64 和 ARM64。可用安装包以[本项目的 Releases](https://github.com/FengYing1314/WeTypeX-Next/releases) 为准。没有正式版时请[从源码构建](#从源码构建)。
 
 | 格式 | 文件名形式 | 构建基线 | 适用系统 |
 | --- | --- | --- | --- |
 | Arch 软件包 | `fcitx5-wetypex-<版本>-<修订>-{x86_64,aarch64}.pkg.tar.zst` | 当前 Arch Linux / Arch Linux ARM 仓库 | Arch Linux 及其滚动衍生版 |
-| AUR | `fcitx5-wetypex` | 在本机按本地库构建 | Arch Linux |
 | 标准 deb | `fcitx5-wetypex_<版本>-<修订>_{amd64,arm64}.deb` | Ubuntu 22.04：glibc 2.35、OpenSSL 3、Qt5、Fcitx5 5.0.14 | Ubuntu 22.04、24.04、26.04，Debian 12、13 |
 | legacy deb | `fcitx5-wetypex-legacy_<版本>-<修订>_{amd64,arm64}.deb` | Ubuntu 20.04：glibc 2.31、Qt 5.12 | Ubuntu 20.04 及同基线系统，需要稳定版 Fcitx5 框架 |
 | rpm | `fcitx5-wetypex-<版本>-<修订>.{x86_64,aarch64}.rpm` | Fedora 40，Qt6 | Fedora 及兼容的 RPM 发行版 |
@@ -24,13 +23,9 @@
 sudo pacman -U ./fcitx5-wetypex-<版本>-<修订>-x86_64.pkg.tar.zst
 ```
 
-Pacman 从已配置的仓库解析依赖，包括 Fcitx5、LibIME、Qt 6、Bubblewrap、PipeWire、FFmpeg、libc++、curl、json-c、libnotify、Polkit，以及显示微信表情原图所需的 fontconfig、fontTools 和 Pillow。发布包按 makepkg 解析出的实际 OpenSSL SONAME 记录依赖，因此只能安装在提供相同 OpenSSL ABI 的系统上。系统库落后于发布包时，请先升级系统或改用 AUR。
+Pacman 从已配置的仓库解析依赖，包括 Fcitx5、LibIME、Qt 6、Bubblewrap、PipeWire、FFmpeg、libc++、curl、json-c、libnotify、Polkit，以及显示微信表情原图所需的 fontconfig、fontTools 和 Pillow。发布包按 makepkg 解析出的实际 OpenSSL SONAME 记录依赖，因此只能安装在提供相同 OpenSSL ABI 的系统上。系统库落后于发布包时，请先升级系统，或用[本仓库的 Arch 构建文件](distribution.md#构建全部格式)在本机编译。
 
-AUR 包在本机编译，链接本机的库：
-
-```bash
-paru -S fcitx5-wetypex
-```
+本项目目前未向 AUR 发布软件包。选择同名包前，请检查 `PKGBUILD` 中的仓库和下载地址。
 
 原生包按需要使用 `qemu-user`，Arch 包将其列为可选依赖；Flatpak 扩展自带当前架构的兼容执行器。输入和语音按各自需要的 CPU 指令集分别选择执行方式，见 [CPU 指令集与兼容执行](architecture.md#cpu-指令集与兼容执行)。
 
@@ -88,7 +83,7 @@ Flake 提供 `packages.x86_64-linux.fcitx5-wetypex`、`packages.aarch64-linux.fc
 
 ```nix
 inputs.wetypex = {
-  url = "github:panxuc/fcitx5-wetypex";
+  url = "github:FengYing1314/WeTypeX-Next";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
@@ -169,6 +164,8 @@ Nix 包的安装路径、动态库、证书、DNS 配置、时区数据和 Bubbl
 ## 从源码构建
 
 ```bash
+git clone https://github.com/FengYing1314/WeTypeX-Next.git
+cd WeTypeX-Next
 cmake -S . -B build \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=/usr

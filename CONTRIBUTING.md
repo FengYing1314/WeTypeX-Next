@@ -1,6 +1,8 @@
 # 贡献指南
 
-感谢你帮助改进 WeTypeX。提交 Issue 或 Pull Request 时，请先说明要解决的具体行为，并指出它属于哪一类：
+感谢你帮助改进 WeTypeX-Next。使用问题和初步想法欢迎在 [Discussions](https://github.com/FengYing1314/WeTypeX-Next/discussions) 交流。报告故障时，请在[本仓库的 Issues](https://github.com/FengYing1314/WeTypeX-Next/issues) 中注明安装来源和版本，便于区分同名的软件包。
+
+向本仓库的 `main` 提交 Pull Request 时，如改动来自其他维护分支，请保留原作者署名并附上提交链接。请说明要解决的具体问题和涉及的模块。
 
 - **Linux 集成**：Fcitx5、桌面环境、显示协议、音频、剪贴板、打包；
 - **原版兼容**：特定原版版本或兼容档案下的 ABI、映像加载和运行时管理；
@@ -35,7 +37,7 @@ for script in scripts/*.sh.in; do
 done
 python3 -m py_compile scripts/setup_runtime.py scripts/wechat_emoticons.py scripts/voice_stream.py tools/*.py \
   build/fcitx5-wetypex-syncd build/fcitx5-wetypex-update build/fcitx5-wetypex-sync
-python3 tools/test_runtime_probe.py
+python3 -m unittest discover -s tools
 ```
 
 修改 Nix 打包时，另运行 `nix flake check`。涉及原版运行时、传输或语音时，请在实际环境中运行：

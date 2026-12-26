@@ -519,7 +519,7 @@ diff --git a/src/settings/main.cpp b/src/settings/main.cpp
      const auto nodes =
          QJsonDocument::fromJson(pipewire.readAllStandardOutput()).array();
 @@ -2090,8 +2093,8 @@
-         QUrl("https://github.com/panxuc/fcitx5-wetypex/releases/tag/v" + latest));
+         QUrl("https://github.com/FengYing1314/WeTypeX-Next/releases/tag/v" + latest));
    });
    about.body->addWidget(rowsCard(
 -      {row("有新版本时自动更新", {},

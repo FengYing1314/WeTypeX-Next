@@ -73,15 +73,16 @@ ARM64 软件包由 `.github/workflows/packages-arm64.yml` 在原生 ARM64 运行
 
 源码包和 nFPM 元数据从 CMake 与 `pkgrel` 读取版本，Nix 包也从这两处读取。原版核心更新由 `tools/update_upstream.py` 自动生成上述改动，见[维护者自动化](maintainer-automation.md#规范的更新提交)。
 
-AUR 跟随 GitHub 发布版本。只修改 AUR 的依赖或构建参数时，在 AUR 仓库把 `pkgrel` 增为子修订号，例如 `10.1`，并用 `makepkg --printsrcinfo` 重新生成 `.SRCINFO`。`10` 与 `10.1` 使用同一份源码和 SHA-256，可共用下载缓存。pacman 会依次从 `10` 升到 `10.1`、`11`。重跑 GitHub 的 `10` 发布时会保留 AUR 上的 `10.1`。参见 [Arch PKGBUILD 手册](https://man.archlinux.org/man/PKGBUILD.5.en)。
+AUR 模板采用 GitHub 发布版本，保留给取得维护权后的手动同步使用。只修改 AUR 的依赖或构建参数时，在 AUR 仓库把 `pkgrel` 增为子修订号，例如 `10.1`，并用 `makepkg --printsrcinfo` 重新生成 `.SRCINFO`。`10` 与 `10.1` 使用同一份源码和 SHA-256，可共用下载缓存。pacman 会依次从 `10` 升到 `10.1`、`11`。重跑 GitHub 的 `10` 发布时会保留 AUR 上的 `10.1`。参见 [Arch PKGBUILD 手册](https://man.archlinux.org/man/PKGBUILD.5.en)。
 
 ## GitHub Release
 
-推送 `v<版本>-<修订>` 标签会启动 `release.yml`。x86-64 与 ARM64 并行构建，发布作业随后检查源码来源、两种架构的包元数据和全部 SHA-256。所有文件校验通过后才公开草稿，最后同步 AUR。也可以为已有标签手动触发：
+WeTypeX-Next 在 [FengYing1314/WeTypeX-Next](https://github.com/FengYing1314/WeTypeX-Next) 发布。工作流通过 `GITHUB_REPOSITORY` 读取当前仓库。普通 `main` 推送只运行构建检查，迁移时保留的历史标签不用于补发旧版。
+
+推送 `v<版本>-<修订>` 标签会启动 `release.yml`。x86-64 与 ARM64 并行构建，发布作业随后检查源码来源、两种架构的包元数据和全部 SHA-256。所有文件校验通过后才公开草稿。GitHub 发布不会自动推送 AUR。也可以为已有标签手动触发。
 
 ```bash
 gh workflow run release.yml -f tag=v<版本>-<修订>
-gh workflow run release.yml -f tag=v<版本>-<修订> -f only_aur=true   # 只发布 AUR 元数据
 ```
 
 ### 恢复中断的发布
@@ -123,9 +124,18 @@ gh workflow run release.yml --ref main \
    - 已有未完成的发布时，先转为草稿再覆盖上传；不存在时以草稿创建；
    - 上传完成后才公开草稿。存在更高版本的正式发布时，本次发布不标记为“最新”，重建历史版本不会影响用户看到的最新版本；
    - 公开后再次确认发布完整。
-5. 用 `packaging/aur/PKGBUILD` 更新 `fcitx5-wetypex` AUR 软件包及其 `.SRCINFO`。AUR 上已有更高版本时保留它，不会降级；内容无变化时不提交；推送为普通推送，不改写 AUR 历史。
 
-`only_aur=true` 跳过全部构建，只执行第 5 步，用于单独重试 AUR。它不计为一次完整发布。
+### 单独同步 AUR
+
+仅在已取得对应包的维护权、已配置发布密钥，并确认 GitHub Release 已公开时，才可手动同步 AUR 元数据。
+
+```bash
+gh workflow run release.yml --ref main -f tag=v<版本>-<修订> -F only_aur=true
+```
+
+工作流用 `packaging/aur/PKGBUILD` 更新 `fcitx5-wetypex` AUR 软件包及其 `.SRCINFO`。AUR 上已有更高版本时保留它，不会降级；内容无变化时不提交；推送为普通推送，不改写 AUR 历史。
+
+`only_aur=true` 跳过构建和 GitHub 发布，仅同步 AUR。
 
 AUR 发布需要仓库机密 `AUR_SSH_PRIVATE_KEY`，其公钥需登记在 AUR 账户中。GitHub Release 使用工作流自带的 `GITHUB_TOKEN`。
 
@@ -145,7 +155,7 @@ AUR 发布需要仓库机密 `AUR_SSH_PRIVATE_KEY`，其公钥需登记在 AUR �
 
 ## 星火应用商店投递
 
-投递使用项目现有的 deb：软件名 WeTypeX，主页和维护入口为本仓库，启动入口为 `fcitx5-wetypex-settings`。软件介绍应说明它是 Fcitx5 输入法兼容项目，原版运行时与词典由用户在首次设置时从官方获取。
+投递使用本项目构建的 deb，软件名为 WeTypeX-Next，主页和维护入口为本仓库，启动入口为 `fcitx5-wetypex-settings`。软件介绍应说明它是 Fcitx5 输入法兼容项目，原版运行时与词典由用户在首次设置时从官方获取。
 
 请按目标 Deepin/UOS 版本实际提供的依赖选择包：标准 deb 要求 glibc 2.35+，legacy deb 要求 glibc 2.31+，两者都要求稳定版 Fcitx5 5.0.14+、fcitx5-qt 5.0.10+ 和 LibIME 1.0.11+。发行版名称不能代替依赖检查，低于这些基线的系统需要单独适配。
 
