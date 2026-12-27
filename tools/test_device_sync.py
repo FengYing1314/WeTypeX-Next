@@ -69,7 +69,7 @@ fi
         for mode in ("pause", "failure"):
             config.write_text("{}")
             result = subprocess.run(
-                [sys.executable, str(SCRIPTS / "fcitx5-wetypex-sync.sh.in"),
+                [sys.executable, str(SCRIPTS / "fcitx5-wetypex-sync.py.in"),
                  "--set-functions", "8", "1", "0"], capture_output=True,
                 env=dict(env, MODE=mode))
             self.assertNotEqual(result.returncode, 0)

@@ -26,17 +26,17 @@
 
 ## 提交前检查
 
-以下命令与 CI 的脚本检查一致：
+Python 模板使用 `.py.in`，Shell 模板使用 `.sh.in`。安装后的命令名不带扩展名。以下命令与 CI 的脚本检查一致。
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build --parallel
 (cd build && ctest --output-on-failure)
 for script in scripts/*.sh.in; do
-  case "$script" in *-syncd.sh.in|*-update.sh.in|*-sync.sh.in) continue;; esac
   sh -n "$script"
 done
-python3 -m py_compile scripts/setup_runtime.py scripts/wechat_emoticons.py scripts/voice_stream.py tools/*.py \
+for script in packaging/*.sh; do bash -n "$script"; done
+python3 -m py_compile scripts/*.py tools/*.py \
   build/fcitx5-wetypex-syncd build/fcitx5-wetypex-update build/fcitx5-wetypex-sync
 python3 -m unittest discover -s tools
 ```
@@ -62,7 +62,7 @@ fcitx5-wetypex-setup --check --transport
 
 ### 隔离输入回归
 
-已准备好兼容运行时、安装 Fcitx5 和 Python GObject 绑定的 Linux 开发机可以运行以下检查。构建时使用安装前缀 /usr，按发行版将库目录设为 lib。脚本把暂存的插件、后端和工具挂入断网的 Bubblewrap 沙盒，创建临时用户目录和私有 D-Bus 会话。仅只读挂入指定的运行时，不导入现有词库、偏好或身份。设备服务使用合成响应。
+已准备好兼容运行时、安装 Fcitx5 和 Python GObject 绑定的 Linux 开发机可以运行以下检查。构建时使用安装前缀 /usr，按发行版将库目录设为 lib。脚本把暂存的插件、后端和工具挂入断网的 Bubblewrap 沙盒，创建临时用户目录和私有 D-Bus 会话。仅只读挂入指定的运行时，不导入现有词库、偏好或身份。设备服务、V 工具栏与 AI 助手使用合成响应。测试覆盖候选回复延迟、翻页与取消、六种日期和时间入口、词条逐字提交、敏感输入框和设备开关。
 
 ~~~bash
 stage=$(mktemp -d)

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-SOURCE = Path(__file__).resolve().parents[1] / 'scripts/fcitx5-wetypex-update.sh.in'
+SOURCE = Path(__file__).resolve().parents[1] / 'scripts/fcitx5-wetypex-update.py.in'
 SPEC = importlib.util.spec_from_loader('updater', SourceFileLoader('updater', str(SOURCE)))
 updater = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(updater)

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
-DAEMON = SCRIPTS / 'fcitx5-wetypex-syncd.sh.in'
+DAEMON = SCRIPTS / 'fcitx5-wetypex-syncd.py.in'
 
 
 class ClipboardSyncTests(unittest.TestCase):

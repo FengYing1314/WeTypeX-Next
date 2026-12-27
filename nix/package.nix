@@ -205,9 +205,6 @@ stdenv.mkDerivation {
   checkPhase = ''
     runHook preCheck
     for script in ../scripts/*.sh.in; do
-      case "$script" in
-        *-syncd.sh.in|*-update.sh.in|*-sync.sh.in) continue ;;
-      esac
       ${bash}/bin/bash -n "$script"
     done
     export PYTHONPYCACHEPREFIX="$TMPDIR/wetypex-pycache"

@@ -107,10 +107,10 @@ jobs:
         run: |
           ctest --test-dir build --output-on-failure
           for script in scripts/*.sh.in; do
-            case "$script" in *-syncd.sh.in|*-update.sh.in|*-sync.sh.in) continue;; esac
             sh -n "$script"
           done
-          python3 -m py_compile scripts/setup_runtime.py scripts/wechat_emoticons.py scripts/voice_stream.py scripts/local_voice.py scripts/optional_voice.py scripts/group_sync.py tools/*.py \
+          for script in packaging/*.sh; do bash -n "$script"; done
+          python3 -m py_compile scripts/*.py tools/*.py \
             build/fcitx5-wetypex-syncd build/fcitx5-wetypex-update build/fcitx5-wetypex-sync
           python3 -m unittest discover -s tools
       - name: 构建 Arch 软件包（启用 LTO）
