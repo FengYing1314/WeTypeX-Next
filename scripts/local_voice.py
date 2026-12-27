@@ -16,14 +16,14 @@ import zipfile
 
 import preferences
 
-DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'fcitx5-wetypex'
+DATA = preferences.data_root()
 ROOT = DATA / 'voice/local'
-CACHE = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'fcitx5-wetypex/local-voice'
+CACHE = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'fcitx5-wetypex/local-voice'
 _profile = Path(__file__).parent / 'local-voice-model.json'
 if not _profile.is_file():
     _profile = Path(__file__).parent.parent / 'data/local-voice-model.json'
 PROFILE = json.loads(_profile.read_bytes())
-SUPPORT = Path(os.environ.get('WETYPE_SUPPORT_DIR', '/usr/lib/fcitx5-wetypex'))
+SUPPORT = Path(os.environ.get('WETYPE_SUPPORT_DIR') or '/usr/lib/fcitx5-wetypex')
 
 
 def digest(path):

@@ -2,6 +2,7 @@
 """使用合成发布列表检查适配层更新，测试期间不访问网络。"""
 import json
 import os
+import sys
 import tempfile
 import unittest
 from types import ModuleType
@@ -24,6 +25,27 @@ updater = updater_module(True)
 
 
 class AdapterUpdateTests(unittest.TestCase):
+    def test_empty_update_directory_does_not_change_working_directory_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            cwd = home / "work"
+            cwd.mkdir()
+            cwd.chmod(0o750)
+            previous = os.getcwd()
+            try:
+                os.chdir(cwd)
+                with patch.dict(os.environ, dict(HOME=directory, XDG_CACHE_HOME="", WETYPE_UPDATE_DIR=""),
+                                clear=True), patch.object(sys, "argv", [str(SOURCE)]), \
+                        patch.object(sys, "path", [str(SOURCE.parent), *sys.path]), \
+                        patch.object(updater, "check_runtime_update"), \
+                        patch.object(updater, "check_update", return_value=0) as update:
+                    self.assertEqual(updater.main(), 0)
+                    update.assert_called_once_with(home / ".cache/fcitx5-wetypex/updates", False)
+                self.assertEqual(cwd.stat().st_mode & 0o777, 0o750)
+                self.assertFalse(any(cwd.iterdir()))
+            finally:
+                os.chdir(previous)
+
     def test_package_manager_owns_adapter_updates(self):
         managed = updater_module(False)
         with patch.object(managed, 'request_bytes') as request:

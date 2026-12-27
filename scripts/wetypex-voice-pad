@@ -13,10 +13,8 @@ import sys
 import time
 
 sys.path.insert(0, '@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex')
-from voice_stream import copy_to_clipboard
+from voice_stream import STATE, copy_to_clipboard
 
-DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
-STATE = Path(os.environ.get('WETYPE_STATE_DIR', DATA / 'fcitx5-wetypex/state'))
 VOICE = '@CMAKE_INSTALL_FULL_BINDIR@/fcitx5-wetypex-voice'
 OVERLAY = '@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex/wetypex-voice-overlay'
 WAYLAND_OVERLAY = '@WETYPE_WAYLAND_OVERLAY@'

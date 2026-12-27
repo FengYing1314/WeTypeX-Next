@@ -480,7 +480,7 @@ private:
             });
   }
   static QString inviteHistoryPath() {
-    return dataRoot() + QStringLiteral("/state/transfer/handled-invites.json");
+    return wetype::stateDirectory() + QStringLiteral("/transfer/handled-invites.json");
   }
   void loadInviteHistory() {
     QFile file(inviteHistoryPath());
@@ -725,7 +725,7 @@ private:
         "WETYPE_FLURRY_RUNTIME", root + QStringLiteral("/runtime/flurry"));
     const QString host = qEnvironmentVariable(
         "WETYPE_ENGINE_HOST", QStringLiteral(WETYPE_ENGINE_HOST));
-    const QString state = root + QStringLiteral("/state/transfer");
+    const QString state = wetype::stateDirectory() + QStringLiteral("/transfer");
     const QString downloads = receiveDirectory();
     if (!QDir().mkpath(state + QStringLiteral("/parts")) ||
         !QDir().mkpath(downloads) || !QFileInfo(downloads).isWritable()) {
@@ -765,7 +765,7 @@ private:
     if (directStarted_ || dispatch.isEmpty() || dispatch == lastDispatch_)
       return;
     const QString root = dataRoot();
-    const QString state = root + QStringLiteral("/state/transfer");
+    const QString state = wetype::stateDirectory() + QStringLiteral("/transfer");
     const QString path = state + QStringLiteral("/wxp2p-dispatch.bin");
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) ||
@@ -929,7 +929,7 @@ private:
         identity.value(QStringLiteral("transport")).toString() ==
         QStringLiteral("wxp2p");
     if (wxp2p) {
-      const QString path = dataRoot() + QStringLiteral("/state/p2p-info.json");
+      const QString path = wetype::stateDirectory() + QStringLiteral("/p2p-info.json");
       QDir().mkpath(QFileInfo(path).absolutePath());
       QSaveFile file(path);
       const QJsonObject info{
@@ -958,7 +958,7 @@ private:
       status_->setText(QStringLiteral("未找到可用于设备直连的网络地址"));
       return;
     }
-    const QString path = dataRoot() + QStringLiteral("/state/p2p-info.json");
+    const QString path = wetype::stateDirectory() + QStringLiteral("/p2p-info.json");
     QDir().mkpath(QFileInfo(path).absolutePath());
     QJsonObject info{
         {QStringLiteral("ip"), ip},
@@ -1077,7 +1077,7 @@ private:
             return;
           poll_.stop();
           const QString caPath =
-              dataRoot() + QStringLiteral("/state/transfer/peer-ca.pem");
+              wetype::stateDirectory() + QStringLiteral("/transfer/peer-ca.pem");
           QSaveFile ca(caPath);
           if (!ca.open(QIODevice::WriteOnly) ||
               ca.write(grpc.ca.toUtf8()) < 0 || !ca.commit()) {
@@ -1105,7 +1105,7 @@ private:
     grpcAdvertised_ = true;
     poll_.stop();
     const QString path =
-        dataRoot() + QStringLiteral("/state/transfer/p2p-update.json");
+        wetype::stateDirectory() + QStringLiteral("/transfer/p2p-update.json");
     QSaveFile file(path);
     const QJsonObject info{
         {QStringLiteral("ip"), ip},

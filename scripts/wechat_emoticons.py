@@ -107,8 +107,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archive', type=pathlib.Path, required=True)
     parser.add_argument('--data-dir', type=pathlib.Path,
-                        default=pathlib.Path(os.environ.get('XDG_DATA_HOME',
-                                             pathlib.Path.home() / '.local/share')))
+                        default=pathlib.Path(os.environ.get('XDG_DATA_HOME') or
+                                             pathlib.Path.home() / '.local/share'))
     parser.add_argument('--metadata', type=pathlib.Path)
     args = parser.parse_args()
     from runtime_manager import digest, load_catalog

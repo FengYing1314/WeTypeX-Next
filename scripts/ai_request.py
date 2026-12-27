@@ -28,9 +28,8 @@ def save_response(raw, target):
 
 
 def fetch(output, question):
-    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "fcitx5-wetypex"
-    state = Path(os.environ.get("WETYPE_AI_STATE_DIR") or data / "ai")
-    account = Path(os.environ.get("WETYPE_ACCOUNT_STATE_DIR") or data / "account")
+    state = Path(os.environ.get("WETYPE_AI_STATE_DIR") or preferences.data_root() / "ai")
+    account = preferences.account_directory()
     if not question.strip() or len(question) > 131072 or b"\0" in question:
         raise ValueError("提问内容无效或过长")
     if not (Path(os.environ["WETYPE_RUNTIME_DIR"]) / "manifest.txt").is_file():

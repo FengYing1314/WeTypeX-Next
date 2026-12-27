@@ -716,9 +716,9 @@ class WeType : public InputMethodEngineV2 {
   mutable std::optional<int64_t> settingsGroup_;
   std::filesystem::path runtimeRoot() const {
     const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    return (data ? std::filesystem::path(data)
-                 : std::filesystem::path(home ? home : "") / ".local/share") /
-           "fcitx5-wetypex";
+    auto base = data && *data ? std::filesystem::path(data)
+                              : std::filesystem::path(home ? home : "") / ".local/share";
+    return base / "fcitx5-wetypex";
   }
   static bool waylandV2(InputContext *ic) {
     return std::string_view(ic->frontend()) == "wayland_v2";
@@ -1239,8 +1239,9 @@ class WeType : public InputMethodEngineV2 {
   std::optional<IdentityStamp> backendIdentity_;
   std::optional<IdentityStamp> identityStamp() const {
     const char *directory = getenv("WETYPE_ACCOUNT_STATE_DIR");
-    const auto path = (directory ? std::filesystem::path(directory)
-                                 : runtimeRoot() / "account") / "identity.json";
+    const auto account = directory && *directory ? std::filesystem::path(directory)
+                                                 : runtimeRoot() / "account";
+    const auto path = account / "identity.json";
     struct stat info{};
     if (stat(path.c_str(), &info) == 0)
       return IdentityStamp{info.st_dev, info.st_ino, info.st_size,
@@ -1311,14 +1312,8 @@ class WeType : public InputMethodEngineV2 {
   }
 
   std::filesystem::path stateDirectory() const {
-    const char *state = getenv("WETYPE_STATE_DIR"),
-               *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    if (state && *state)
-      return state;
-    auto directory =
-        data ? std::filesystem::path(data)
-             : std::filesystem::path(home ? home : "") / ".local/share";
-    return directory / "fcitx5-wetypex/state";
+    const char *state = getenv("WETYPE_STATE_DIR");
+    return state && *state ? std::filesystem::path(state) : runtimeRoot() / "state";
   }
   static char closingKey(char opening) {
     switch (opening) {

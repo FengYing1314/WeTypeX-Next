@@ -34,6 +34,14 @@ class FileTests(unittest.TestCase):
                                               lambda *args: (True, ''), None, None)
         self.manager.store.mkdir(parents=True)
 
+    def test_empty_overrides_keep_user_data_in_the_default_locations(self):
+        with patch.dict(os.environ, WETYPE_STATE_DIR='', WETYPE_ACCOUNT_STATE_DIR='',
+                        WETYPE_RUNTIME_CACHE='', XDG_CACHE_HOME=''):
+            manager = runtime.RuntimeManager(self.data, self.manager.target, None, None, None)
+            self.assertEqual(manager.state, self.manager.state)
+            self.assertEqual(manager.account, self.manager.account)
+            self.assertEqual(manager.cache, self.manager.cache)
+
     def test_font_tool_help_and_untrusted_archive(self):
         tool = SCRIPTS / 'wechat_emoticons.py'
         help_result = subprocess.run([sys.executable, tool, '--help'], capture_output=True, timeout=10)

@@ -177,11 +177,10 @@ class RuntimeManager:
         self.data, self.target = Path(data).absolute(), Path(target).absolute()
         self.root = self.data / 'fcitx5-wetypex'
         self.store = self.target.parent / 'runtime-generations'
-        self.state = Path(os.environ.get('WETYPE_STATE_DIR', self.root / 'state'))
-        self.account = Path(os.environ.get('WETYPE_ACCOUNT_STATE_DIR', self.root / 'account'))
-        self.cache = Path(os.environ.get('WETYPE_RUNTIME_CACHE',
-                         Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) /
-                         'fcitx5-wetypex/archives'))
+        self.state = Path(os.environ.get('WETYPE_STATE_DIR') or self.root / 'state')
+        self.account = Path(os.environ.get('WETYPE_ACCOUNT_STATE_DIR') or self.root / 'account')
+        cache_home = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+        self.cache = Path(os.environ.get('WETYPE_RUNTIME_CACHE') or cache_home / 'fcitx5-wetypex/archives')
         self.cache_lock = self.cache / '.use.lock'
         self.keep_archives = os.environ.get('WETYPE_KEEP_ARCHIVES') == '1'
         self.owner = hashlib.sha256((str(self.root) + '\n' + str(self.target)).encode()).hexdigest()
@@ -1012,7 +1011,7 @@ class RuntimeManager:
         return [warning]
 
     def fontconfig_fallback(self):
-        config = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / \
+        config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / \
             'fontconfig/conf.d/99-fcitx5-wetypex.conf'
         content = ('<?xml version="1.0"?>\n'
                    '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n'

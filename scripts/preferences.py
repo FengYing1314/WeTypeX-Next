@@ -10,6 +10,18 @@ MAX_BYTES = 16 * 1024
 DEFAULTS = Path(__file__).with_name("default-settings.json")
 
 
+def data_root():
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "fcitx5-wetypex"
+
+
+def state_directory():
+    return Path(os.environ.get("WETYPE_STATE_DIR") or data_root() / "state")
+
+
+def account_directory():
+    return Path(os.environ.get("WETYPE_ACCOUNT_STATE_DIR") or data_root() / "account")
+
+
 def config_path():
     config = Path(os.environ.get("XDG_CONFIG_HOME") or ".")
     if not config.is_absolute():

@@ -12,6 +12,8 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/fcitx5/wetypex.json
 
 Nix 用户可以通过 `defaultSettings` 为新用户预置这些字段，见[安装指南](installation.md#构建参数)。
 
+输入状态、常用语管理接口、同步、语音和文件传输的临时状态默认位于 `$XDG_DATA_HOME/fcitx5-wetypex/state`，可通过 `WETYPE_STATE_DIR` 一起指定。账号数据可单独设置 `WETYPE_ACCOUNT_STATE_DIR`。多个程序需要使用相同的绝对路径。变量留空时沿用默认位置，未设置 `XDG_DATA_HOME` 时使用 `~/.local/share`。覆盖状态目录不改变运行时、已下载的模型或收到文件的保存位置。
+
 ## 输入
 
 | 设置 | 说明 |

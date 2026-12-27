@@ -309,13 +309,13 @@ def probe_core(command, work, user_snapshot=None, report=None, seed_common_phras
 
 def validate_runtime(target,user_snapshot=None,report=None,converted_snapshot=None,seed_common_phrase=False,transport_probe=False):
     def failure(label, result):
-        data=pathlib.Path(os.environ.get('XDG_CACHE_HOME',str(pathlib.Path.home()/'.cache')))/'fcitx5-wetypex'
+        data=pathlib.Path(os.environ.get('XDG_CACHE_HOME') or pathlib.Path.home()/'.cache')/'fcitx5-wetypex'
         data.mkdir(mode=0o700,parents=True,exist_ok=True)
         path=data/'last-runtime-check.log'
         fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
         with os.fdopen(fd,'wb') as stream:stream.write(result.stderr[-262144:])
         return False,f'{label} failed (exit {result.returncode}); see {path}'
-    support=pathlib.Path(os.environ.get('WETYPE_SUPPORT_DIR','/usr/lib/fcitx5-wetypex'))
+    support=pathlib.Path(os.environ.get('WETYPE_SUPPORT_DIR') or '/usr/lib/fcitx5-wetypex')
     host=support/'wetypex-engine-host'
     locale=support/'locale.so'
     if not locale.exists():locale=support/'wetypex-locale.so'
@@ -514,8 +514,8 @@ def main():
         ap.error('--upstream-channel applies only to --query-upstream')
     if args.download and not args.accept_upstream_license:
         ap.error('--download requires --accept-upstream-license')
-    data=pathlib.Path(os.environ.get('XDG_DATA_HOME',str(pathlib.Path.home()/'.local/share')))
-    target=args.runtime_dir or pathlib.Path(os.environ.get('WETYPE_RUNTIME_DIR',str(data/'fcitx5-wetypex/runtime')))
+    data=pathlib.Path(os.environ.get('XDG_DATA_HOME') or pathlib.Path.home()/'.local/share')
+    target=args.runtime_dir or pathlib.Path(os.environ.get('WETYPE_RUNTIME_DIR') or data/'fcitx5-wetypex/runtime')
     from runtime_manager import RuntimeManager, digest as archive_digest, lock
     manager=RuntimeManager(data,target,validate_runtime,install_ui_resources,install_voice_resources,UI_REQUIRED)
     if args.automatic and (not args.update or not args.defer or args.version or args.archive):

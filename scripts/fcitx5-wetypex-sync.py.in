@@ -2,7 +2,6 @@
 """Refresh the device group and request synchronization from the native core."""
 import json
 import os
-import pathlib
 import subprocess
 import sys
 
@@ -23,8 +22,7 @@ def account(*args):
 
 
 def main(args):
-    data = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share")
-    state = pathlib.Path(os.environ.get("WETYPE_STATE_DIR") or data / "fcitx5-wetypex/state")
+    state = preferences.state_directory()
     if len(args) == 4 and args[0] == "--set-functions":
         return change_functions(account, state, *map(int, args[1:]))
     if args not in ([], ["--refresh-state"]):

@@ -378,11 +378,9 @@ def main():
         return 0
 
     cache_home = pathlib.Path(
-        os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")
-    )
+        os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache")
     root = pathlib.Path(
-        os.environ.get("WETYPE_UPDATE_DIR", cache_home / "fcitx5-wetypex/updates")
-    )
+        os.environ.get("WETYPE_UPDATE_DIR") or cache_home / "fcitx5-wetypex/updates")
     root.mkdir(parents=True, exist_ok=True)
     root.chmod(0o700)
     lock = open(root / "update.lock", "a+")
@@ -400,7 +398,7 @@ def main():
 
 def check_runtime_update(update_root, force):
     """Only prepare profiles shipped with this adapter; activation waits for idle."""
-    data = pathlib.Path(os.environ.get('XDG_DATA_HOME', pathlib.Path.home() / '.local/share'))
+    data = pathlib.Path(os.environ.get('XDG_DATA_HOME') or pathlib.Path.home() / '.local/share')
     root = data / 'fcitx5-wetypex'
     state_path = update_root / 'runtime-check.json'
     now = int(time.time())

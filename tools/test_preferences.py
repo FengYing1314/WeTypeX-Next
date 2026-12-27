@@ -59,6 +59,15 @@ class PreferenceTests(unittest.TestCase):
         with self.assertRaises(OSError):
             local_voice.selected_model()
 
+    def test_empty_directory_overrides_use_home(self):
+        with patch.dict(os.environ, XDG_DATA_HOME='', WETYPE_STATE_DIR='', WETYPE_ACCOUNT_STATE_DIR=''):
+            base = self.root / '.local/share/fcitx5-wetypex'
+            self.assertEqual(preferences.state_directory(), base / 'state')
+            self.assertEqual(preferences.account_directory(), base / 'account')
+        with patch.dict(os.environ, WETYPE_STATE_DIR=str(self.root / 'custom')):
+            self.assertEqual(preferences.state_directory(), self.root / 'custom')
+            self.assertEqual(preferences.account_directory(), self.root / 'data/fcitx5-wetypex/account')
+
     def test_non_regular_config_is_offline_without_blocking(self):
         self.path.parent.mkdir(parents=True)
         os.mkfifo(self.path)

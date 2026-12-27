@@ -25,12 +25,12 @@ import uuid
 import preferences
 import engine_sandbox
 
-DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
-STATE = Path(os.environ.get('WETYPE_STATE_DIR', DATA / 'fcitx5-wetypex/state'))
+ROOT = preferences.data_root()
+STATE = preferences.state_directory()
 VOICE = STATE / 'voice'
-ACCOUNT = Path(os.environ.get('WETYPE_ACCOUNT_STATE_DIR', DATA / 'fcitx5-wetypex/account'))
-RUNTIME = Path(os.environ.get('WETYPE_RUNTIME_DIR', DATA / 'fcitx5-wetypex/runtime'))
-SUPPORT = Path(os.environ.get('WETYPE_SUPPORT_DIR', '/usr/lib/fcitx5-wetypex'))
+ACCOUNT = preferences.account_directory()
+RUNTIME = Path(os.environ.get('WETYPE_RUNTIME_DIR') or ROOT / 'runtime')
+SUPPORT = Path(os.environ.get('WETYPE_SUPPORT_DIR') or '/usr/lib/fcitx5-wetypex')
 CONFIG = preferences.config_path()
 ADDRESS = '\0wetypex-voice-{}-{}'.format(os.getuid(), hashlib.sha256(str(STATE.resolve()).encode()).hexdigest()[:20])
 LIMIT = 131072
@@ -320,7 +320,7 @@ class Backend:
     def __init__(self, owner):
         self.owner = owner
         self.provider = 'original'
-        lease_root = DATA / 'fcitx5-wetypex'
+        lease_root = ROOT
         lease_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.runtime_lease = (lease_root / 'runtime-use.lock').open('a+')
         try:
@@ -385,7 +385,7 @@ class Backend:
                     '--setenv', 'WETYPE_WORK_DIR', '/work/business',
                     '--setenv', 'WETYPE_IDENTITY_FILE', '/work/identity.json',
                     '--setenv', 'WETYPE_DEVICE_MODEL', 'LINUX']
-        vad = Path(os.environ.get('WETYPE_VAD_DIR', DATA / 'fcitx5-wetypex/voice/vad'))
+        vad = Path(os.environ.get('WETYPE_VAD_DIR') or ROOT / 'voice/vad')
         if vad.is_dir():
             command += ['--ro-bind', str(vad), '/voice-vad', '--setenv', 'WETYPE_VAD_DIR', '/voice-vad']
         command += ['/support/wetypex-engine-host', '/input', 'voice-service']
@@ -1135,11 +1135,11 @@ def serve():
     def terminate(_signum, _frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
-    if voice_preferences().get('voice_provider') != 'local' and (DATA/'fcitx5-wetypex/runtime-transaction.json').exists():
+    if voice_preferences().get('voice_provider') != 'local' and (ROOT / 'runtime-transaction.json').exists():
         setup=Path(__file__).with_name('setup_runtime.py')
         subprocess.run([sys.executable,str(setup),'--activate-pending'],
                        stdout=subprocess.DEVNULL,check=True,timeout=120)
-        if (DATA/'fcitx5-wetypex/runtime-transaction.json').exists():
+        if (ROOT / 'runtime-transaction.json').exists():
             raise RuntimeError('输入法更新尚未恢复，请稍后重试')
     VOICE.mkdir(mode=0o700, parents=True, exist_ok=True)
     VOICE.chmod(0o700)
