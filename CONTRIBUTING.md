@@ -59,3 +59,14 @@ fcitx5-wetypex-setup --check --transport
 改动用户可见的行为、命令或配置字段时，请同步更新对应文档。`README.md` 中的当前版本号由原版更新自动化统一替换，编辑时请遵循[维护者自动化](docs/maintainer-automation.md#规范的更新提交)中的约定。
 
 安全问题请按[安全策略](SECURITY.md)私密报告，不要提交公开 Issue。
+
+### 隔离输入回归
+
+已准备好兼容运行时、安装 Fcitx5 和 Python GObject 绑定的 Linux 开发机可以运行以下检查。构建时使用安装前缀 /usr，按发行版将库目录设为 lib。脚本把暂存的插件、后端和工具挂入断网的 Bubblewrap 沙盒，创建临时用户目录和私有 D-Bus 会话。仅只读挂入指定的运行时，不导入现有词库、偏好或身份。设备服务使用合成响应。
+
+~~~bash
+stage=$(mktemp -d)
+DESTDIR="$stage" cmake --install build
+python3 tools/check_input.py --prefix "$stage/usr" \
+  --runtime "${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5-wetypex/runtime"
+~~~

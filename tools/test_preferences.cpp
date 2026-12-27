@@ -38,6 +38,12 @@ int main(int argc, char **argv) {
   check(json_object_object_length(patch.get()) == 1 &&
             !wire::number(patch.get(), "smart_input", 1),
         "普通选项不能改动其他字段");
+  auto device = before;
+  device.devices.mutableValue()->dictionarySync.setValue(true);
+  check(!json_object_object_length(
+            wetype_config::changedPreferences(before, device).get()) &&
+            (wetype_config::deviceMask(device) ^ wetype_config::deviceMask(before)) == 4,
+        "设备修改必须单独得到远端成功响应后才能保存");
   auto engine = wire::object();
   wetype_config::engineOptions(engine.get(), before, false);
   check(wire::number(engine.get(), "fuzzy_nl") &&

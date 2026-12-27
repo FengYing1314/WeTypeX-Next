@@ -2,6 +2,7 @@
 #include "../common/json.hpp"
 #include "../common/punctuation_override.hpp"
 #include "preferences.hpp"
+#include "child_process.hpp"
 #include "address_composition.hpp"
 #include "english_dictionary.hpp"
 #include "../common/local_dictionary.hpp"
@@ -706,7 +707,12 @@ class WeType : public InputMethodEngineV2 {
   uint64_t runtimePollAt_ = 0, runtimeRetryAt_ = 0, lastKeyAt_ = 0;
   uint64_t runtimeDrainAt_ = 0;
   bool runtimePending_ = false;
-  bool runtimeConfigApply_ = false;
+  struct PendingDeviceChange {
+    int64_t group;
+    wetype::DeviceChange change;
+    pid_t child = -1;
+  };
+  std::optional<PendingDeviceChange> pendingDevices_;
   std::filesystem::path runtimeRoot() const {
     const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
     return (data ? std::filesystem::path(data)
@@ -1214,28 +1220,9 @@ class WeType : public InputMethodEngineV2 {
     syncChild_ = -1;
     const char *override = getenv("WETYPE_SYNCD_LAUNCHER");
     std::string launcher = override && *override ? override : WETYPE_SYNCD;
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null",
-                                     O_RDONLY, 0);
-    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null",
-                                     O_WRONLY, 0);
-    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
-                                     O_WRONLY, 0);
-    char *argv[] = {launcher.data(), nullptr};
-    if (posix_spawn(&syncChild_, launcher.c_str(), &actions, nullptr, argv,
-                    environ))
-      syncChild_ = -1;
-    posix_spawn_file_actions_destroy(&actions);
+    syncChild_ = wetype::spawnQuietly({launcher});
   }
-  void stopSync() {
-    if (syncChild_ <= 0)
-      return;
-    kill(syncChild_, SIGTERM);
-    while (waitpid(syncChild_, nullptr, 0) < 0 && errno == EINTR) {
-    }
-    syncChild_ = -1;
-  }
+  void stopSync() { wetype::terminateChild(syncChild_); }
   int pageSize() const { return *config_.appearance->pageSize; }
   bool networkEnabled() const { return !*config_.input->standalone; }
   std::array<std::string, 128> punctuationMappings_;
@@ -1263,6 +1250,7 @@ class WeType : public InputMethodEngineV2 {
         backendIdentity_ != identityStamp())
       return false;
     auto comparable = config_;
+    comparable.devices.setValue(*before.devices);
     auto *appearance = comparable.appearance.mutableValue();
     appearance->pageSize.setValue(*before.appearance->pageSize);
     appearance->vertical.setValue(*before.appearance->vertical);
@@ -1335,7 +1323,7 @@ class WeType : public InputMethodEngineV2 {
   std::filesystem::path stateDirectory() const {
     const char *state = getenv("WETYPE_STATE_DIR"),
                *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    if (state)
+    if (state && *state)
       return state;
     auto directory =
         data ? std::filesystem::path(data)
@@ -1897,7 +1885,8 @@ class WeType : public InputMethodEngineV2 {
       }
     }
     json_object_object_del(j.get(), "punctuation_overrides");
-    for (const char *key : {"page_size", "vertical", "preedit_position",
+    for (const char *key : {wetype::clipboardSync.key, wetype::dictionarySync.key,
+                            wetype::phraseSync.key, "page_size", "vertical", "preedit_position",
                             "candidate_label_style", "candidate_size",
                             "theme_mode", "chinese_punctuation",
                             "remember_punctuation", "voice_provider",
@@ -1954,20 +1943,65 @@ class WeType : public InputMethodEngineV2 {
     if (!error)
       instance_->reloadAddonConfig("classicui");
   }
-  void applyDeviceFunctions() {
-    std::ifstream input(stateDirectory() / "sync-state.json");
-    std::string bytes((std::istreambuf_iterator<char>(input)), {});
-    auto state = wire::parse(bytes);
-    auto group = wire::number(state.get(), "group_id");
-    if (group <= 0)
+  int64_t pairedGroup() const {
+    auto state = menuFile(stateDirectory() / "sync-state.json");
+    return wire::number(state.get(), "group_id");
+  }
+  void deviceNotice(const char *message) {
+    if (auto *ic = instance_->lastFocusedInputContext())
+      showModeInfo(instance_, ic, message);
+  }
+  void requestDeviceChange(wetype::DeviceChange change) {
+    if (!change.changed)
       return;
-    const auto &devices = *config_.devices;
-    uint64_t mask =
-        (uint64_t(wire::number(state.get(), "func_switch")) & ~uint64_t(7)) |
-        (*devices.clipboardSync ? 1 : 0) | (*devices.phraseSync ? 2 : 0) |
-        (*devices.dictionarySync ? 4 : 0);
-    startProcess({WETYPE_ACCOUNT_TOOL, "set-functions", std::to_string(group),
-                  std::to_string(mask)});
+    if (pendingDevices_) {
+      deviceNotice("正在修改设备同步设置，请稍后重试");
+      return;
+    }
+    const auto group = pairedGroup();
+    if (!networkEnabled() || group <= 0) {
+      deviceNotice("设备开关未保存，请先关闭单机模式并确认配对");
+      return;
+    }
+    pendingDevices_ = PendingDeviceChange{group, change};
+    pollDeviceChange();
+  }
+  void pollDeviceChange() {
+    if (!pendingDevices_)
+      return;
+    auto &pending = *pendingDevices_;
+    if (pending.child <= 0) {
+      if (runtimePhase_ != RuntimePhase::Idle)
+        return;
+      if (networkEnabled() && pairedGroup() == pending.group) {
+        const auto *tool = getenv("WETYPE_SYNC_TOOL");
+        pending.child = wetype::spawnQuietly({
+            tool && *tool ? tool : WETYPE_SYNC_TOOL, "--set-functions",
+            std::to_string(pending.group), std::to_string(pending.change.changed),
+            std::to_string(pending.change.enabled)});
+        if (pending.child > 0)
+          return;
+      }
+    } else {
+      int status = 0;
+      const auto pid = waitpid(pending.child, &status, WNOHANG);
+      if (pid == 0 || (pid < 0 && errno == EINTR))
+        return;
+      if (pid > 0 && WIFEXITED(status) && !WEXITSTATUS(status) &&
+          pairedGroup() == pending.group) {
+        using Result = wetype::preferences::Result;
+        auto result = wetype::preferences::update(pending.change.preferences().get());
+        auto settings = wetype::preferences::read();
+        if (settings)
+          wetype_config::loadDevicePreferences(config_, settings.get());
+        if (result != Result::Saved && result != Result::Unchanged)
+          deviceNotice("设备开关已更新，但本地偏好未保存");
+        pendingDevices_.reset();
+        return;
+      }
+    }
+    pendingDevices_.reset();
+    deviceNotice("设备开关未保存，请检查网络和配对状态后重试");
   }
   void recordClipboard(InputContext *ic) {
     auto *addon = instance_->addonManager().addon("clipboard", true);
@@ -3149,18 +3183,7 @@ class WeType : public InputMethodEngineV2 {
       }
       const char *override = getenv("WETYPE_SETUP_LAUNCHER");
       std::string launcher = override && *override ? override : WETYPE_SETUP;
-      std::string operation = "--activate-pending";
-      char *arguments[] = {launcher.data(), operation.data(), nullptr};
-      posix_spawn_file_actions_t actions;
-      posix_spawn_file_actions_init(&actions);
-      posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-      posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-      posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-      const int result = posix_spawn(&runtimeWorker_, launcher.c_str(), &actions,
-                                     nullptr, arguments, environ);
-      posix_spawn_file_actions_destroy(&actions);
-      if (result)
-        runtimeWorker_ = -1;
+      runtimeWorker_ = wetype::spawnQuietly({launcher, "--activate-pending"});
       runtimePhase_ = RuntimePhase::Applying;
     }
     if (runtimeWorker_ > 0 && waitpid(runtimeWorker_, nullptr, WNOHANG) == 0)
@@ -3199,9 +3222,6 @@ class WeType : public InputMethodEngineV2 {
             !ic->capabilityFlags().test(CapabilityFlag::Password))
           send(ic, "open");
     }
-    if (runtimeConfigApply_ && networkEnabled())
-      applyDeviceFunctions();
-    runtimeConfigApply_ = false;
     if (networkEnabled())
       startSync();
     auto keys = std::move(maintenanceKeys_);
@@ -4039,6 +4059,7 @@ public:
           if (WETYPE_ENABLE_VOICE && focused && voiceAvailable() && !runtimePending_ && time >= voiceWarmTick_ + 60000000)
             primeVoice();
           pollVModeWindow();
+          pollDeviceChange();
           if (*config_.update->autoUpdate &&
               time >= updateTick_ + 3600000000ULL) {
             updateTick_ = time;
@@ -4084,7 +4105,14 @@ public:
     enforceBuildFeatures();
     const bool themeChanged = *config_.appearance->theme != oldTheme;
     const bool sizeChanged = *config_.appearance->candidateSize != oldSize;
+    const int enabled = wetype_config::deviceMask(config_);
+    const wetype::DeviceChange devices{wetype_config::deviceMask(before) ^ enabled, enabled};
     auto changes = wetype_config::changedPreferences(before, config_);
+    if (!json_object_object_length(changes.get())) {
+      config_ = before;
+      requestDeviceChange(devices);
+      return;
+    }
     using Result = wetype::preferences::Result;
     const auto saved = wetype::preferences::update(changes.get());
     if (saved != Result::Saved && saved != Result::Unchanged) {
@@ -4095,6 +4123,7 @@ public:
     }
     config_ = before;
     reloadSettings();
+    requestDeviceChange(devices);
     applyAppearance(themeChanged, sizeChanged);
     if (*before.voice->provider != *config_.voice->provider ||
         *before.voice->localModel != *config_.voice->localModel)
@@ -4103,16 +4132,12 @@ public:
       refreshPresentation();
       return;
     }
-    if (runtimePhase_ != RuntimePhase::Idle) {
-      runtimeConfigApply_ = true;
-      return;
-    }
-    if (networkEnabled()) {
-      applyDeviceFunctions();
+    if (networkEnabled())
       startSync();
-    } else {
+    else
       stopSync();
-    }
+    if (runtimePhase_ != RuntimePhase::Idle)
+      return;
     stop();
     invalidateSessions();
     if (!start()) {
@@ -4164,6 +4189,8 @@ public:
     surroundingWatcher_.reset();
     cursorTimer_.reset();
     timer_.reset();
+    if (pendingDevices_)
+      wetype::terminateChild(pendingDevices_->child);
     stop();
     stopSync();
   }

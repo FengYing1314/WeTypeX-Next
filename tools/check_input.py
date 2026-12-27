@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""在私有 D-Bus、空用户目录和断网沙盒内驱动实际 Fcitx 插件。"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+PROFILE = """[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=wetypex
+
+[Groups/0/Items/0]
+Name=keyboard-us
+
+[Groups/0/Items/1]
+Name=wetypex
+
+[GroupOrder]
+0=Default
+"""
+
+ROOT = Path("/test")
+CONFIG = ROOT / "config/fcitx5/wetypex.json"
+STATE = ROOT / "isolated-state"
+HOLD = ROOT / "hold"
+ACCOUNT = ROOT / "account.log"
+
+
+def launch():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prefix", type=Path, required=True, help="使用 /usr 安装前缀暂存的 usr 目录")
+    parser.add_argument("--runtime", type=Path, required=True, help="已准备好的只读原版运行时")
+    opts = parser.parse_args()
+    prefix = opts.prefix.resolve()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in ["config/fcitx5", "isolated-state", "work", "dbus"]:
+            (root / name).mkdir(parents=True, mode=0o700)
+        (root / "fonts").mkdir()
+        (root / "fonts.conf").write_text("<fontconfig><dir>/test/fonts</dir><cachedir>/test/cache</cachedir></fontconfig>")
+        (root / "config/fcitx5/profile").write_text(PROFILE)
+        (root / CONFIG.relative_to(ROOT)).write_text('{"auto_update":false,"smart_input":true}')
+        (root / "isolated-state/sync-state.json").write_text('{"group_id":8,"func_switch":7}')
+        shutil.copy(__file__, root / "client.py")
+        for name in ["backend", "account", "voice", "ai", "vmode", "update", "dummy"]:
+            helper = root / name
+            helper.write_text(f'#!/bin/sh\nexec /usr/bin/python3 /test/client.py {name} "$@"\n')
+            helper.chmod(0o700)
+        command = ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent",
+                   "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc",
+                   "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
+                   "--symlink", "usr/bin", "/bin", "--proc", "/proc", "--dev", "/dev",
+                   "--tmpfs", "/tmp", "--bind", root, "/test", "--chdir", "/test",
+                   "--ro-bind", opts.runtime.resolve(strict=True), "/input",
+                   "--bind", root / "work", "/work",
+                   "--ro-bind", prefix / "lib/fcitx5-wetypex", "/support"]
+        for name in ["lib/fcitx5/wetypex.so", "share/fcitx5/addon/wetypex.conf",
+                     "share/fcitx5/inputmethod/wetypex.conf", "share/fcitx5-wetypex",
+                     "bin/fcitx5-wetypex-sync"]:
+            command += ["--ro-bind", prefix / name, "/usr/" + name]
+        for name in ["account", "voice", "ai", "vmode", "update"]:
+            command += ["--ro-bind", root / name, "/usr/bin/fcitx5-wetypex-" + name]
+        env = dict(PATH="/usr/bin", HOME="/test", USER="test", LANG="C.UTF-8",
+                   XDG_RUNTIME_DIR="/test/dbus", XDG_CONFIG_HOME="/test/config",
+                   XDG_DATA_HOME="/test/data", XDG_CACHE_HOME="/test/cache",
+                   XDG_STATE_HOME="/test/state", WETYPE_STATE_DIR=str(STATE),
+                   WETYPE_SUPPORT_DIR="/support", WETYPE_BACKEND_LAUNCHER="/test/backend",
+                   WETYPE_SYNCD_LAUNCHER="/test/dummy", WETYPE_ACCOUNT_TOOL="/test/account",
+                   FONTCONFIG_FILE="/test/fonts.conf", QT_QPA_PLATFORM="offscreen")
+        command += ["dbus-run-session", "--", "python3", "/test/client.py", "run"]
+        subprocess.run(command, env=env, check=True, timeout=160)
+
+
+def helper(role, args):
+    if role == "backend":
+        with subprocess.Popen(
+                ["/support/wetypex-engine-host", "/input", "serve"], cwd="/work",
+                env=dict(PATH="/usr/bin", HOME="/work", WETYPE_SUPPORT_DIR="/support", FONTCONFIG_FILE="/test/fonts.conf"),
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as host:
+            for line in host.stdout:
+                while HOLD.exists():
+                    time.sleep(.005)
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
+                if b'"ready"' in line:
+                    (ROOT / "ready").touch()
+    elif role == "account":
+        with ACCOUNT.open("a") as output:
+            print(*args, file=output)
+        if args[0] == "group-info":
+            print('{"ok":true,"group_id":8,"func_switch":259}')
+        else:
+            print(json.dumps({"ok": not (ROOT / "reject").exists()}))
+
+
+def client():
+    from gi.repository import GLib, Gio
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    name = "org.fcitx.Fcitx5"
+    interface = "org.fcitx.Fcitx.InputContext1"
+
+    def call(path, iface, method, signature=None, *args):
+        variant = GLib.Variant(signature, args) if signature else None
+        return bus.call_sync(name, path, iface, method, variant, None, 0, 5000, None).unpack()
+
+    def wait(until, timeout=10):
+        end = time.monotonic() + timeout
+        context = GLib.MainContext.default()
+        while True:
+            while context.pending():
+                context.iteration(False)
+            if until():
+                return
+            if time.monotonic() > end:
+                raise TimeoutError(f"等待第 {until.__code__.co_firstlineno} 行的事件超时")
+            time.sleep(.005)
+
+    def controller(*args):
+        return call("/controller", "org.fcitx.Fcitx.Controller1", *args)
+
+    def set_config(section, key, enabled):
+        value = GLib.Variant("a{sv}", {section: GLib.Variant("a{sv}", {
+            key: GLib.Variant("s", str(enabled))})})
+        controller("SetConfig", "(sv)", "fcitx://config/addon/wetypex", value)
+
+    def settings():
+        return json.loads(CONFIG.read_bytes())
+
+    wait((ROOT / "ready").exists, 55)
+    ic = call("/org/freedesktop/portal/inputmethod", "org.fcitx.Fcitx.InputMethod1",
+              "CreateInputContext", "(a(ss))", [("program", "regression"), ("display", "test")])[0]
+    commits, candidates = [], []
+
+    def on_signal(bus, sender, path, iface, method, params, *unused):
+        args = params.unpack()
+        if method == "CommitString":
+            commits.append(args[0])
+        elif method == "UpdateClientSideUI":
+            candidates[:] = [item[1] for item in args[4]]
+
+    bus.signal_subscribe(name, interface, None, ic, None, 0, on_signal)
+    def context(*args):
+        return call(ic, interface, *args)
+
+    def key(sym, mods=0):
+        if isinstance(sym, str):
+            sym = ord(sym)
+        accepted = context("ProcessKeyEvent", "(uuubu)", sym, 0, mods, False, 1)[0]
+        context("ProcessKeyEvent", "(uuubu)", sym, 0, mods, True, 2)
+        return accepted
+
+    base = 2 | 16 | 64 | (1 << 39)
+    context("SetCapability", "(t)", base)
+    context("FocusIn")
+    controller("SetCurrentIM", "(s)", "wetypex")
+    (ROOT / "ready").unlink()
+    set_config("Input", "SmartInput", False)
+    wait(lambda: not settings().get("smart_input", True))
+    wait((ROOT / "ready").exists, 55)
+    assert not ACCOUNT.exists()
+    set_config("Devices", "DictionarySync", True)
+    wait(lambda: settings().get("device_dictionary_sync"))
+    assert ACCOUNT.read_text().splitlines() == ["group-info 0", "set-functions 8 263"]
+    assert "device_clipboard_sync" not in settings()
+    print("设备开关仅按用户修改写入，通过")
+    for char in "shi":
+        key(char)
+    wait(lambda: len(candidates) >= 3)
+    key(" ")
+    wait(lambda: len(commits) == 1)
+    print("真实核心拼音输入，通过")
+
+
+def run():
+    args = ["fcitx5", "-D", "-k", "--disable=all",
+            "--enable=keyboard,dbus,dbusfrontend,wetypex"]
+    with subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as fcitx:
+        try:
+            client()
+        finally:
+            HOLD.unlink(missing_ok=True)
+            fcitx.terminate()
+            fcitx.wait(timeout=8)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1 or sys.argv[1].startswith("-"):
+        launch()
+    elif sys.argv[1] == "run":
+        run()
+    else:
+        helper(sys.argv[1], sys.argv[2:])

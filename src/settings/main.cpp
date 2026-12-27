@@ -1,4 +1,5 @@
 #include "../common/appearance.hpp"
+#include "../common/device_functions.hpp"
 #include "../common/punctuation_override.hpp"
 #include "../common/qt_helpers.hpp"
 #include "original_windows.hpp"
@@ -152,9 +153,7 @@ static void editPunctuationMappings(QWidget *owner) {
 static QJsonObject engineControl(const QJsonObject &request,
                                  QString *error = nullptr) {
   QLocalSocket socket;
-  const QString stateDirectory =
-      QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
-      "/fcitx5-wetypex/state";
+  const auto stateDirectory = wetype::stateDirectory();
   const int directory = open(QFile::encodeName(stateDirectory).constData(),
                              O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   socket.connectToServer(directory >= 0
@@ -1995,8 +1994,7 @@ int main(int argc, char **argv) {
   pages->addWidget(shortcuts.widget);
 
   auto devices = page("跨设备");
-  const auto syncDirectory = QStandardPaths::writableLocation(
-      QStandardPaths::GenericDataLocation) + "/fcitx5-wetypex/state/";
+  const auto syncDirectory = wetype::stateDirectory() + "/";
   QJsonObject syncState;
   bool updatingFunctions = false, requestingSync = false;
   auto *deviceHero = new QWidget;
@@ -2056,34 +2054,33 @@ int main(int argc, char **argv) {
     phraseSync->setChecked(mask & 2);
     dictionarySync->setChecked(mask & 4);
   };
-  auto updateFunctions = [&](bool) {
-    const auto group = wetype::jsonInteger(syncState.value("group_id"));
-    const int mask = (syncState.value("func_switch").toInt() & ~7) |
-                     (clipboardSync->isChecked() ? 1 : 0) |
-                     (phraseSync->isChecked() ? 2 : 0) |
-                     (dictionarySync->isChecked() ? 4 : 0);
-    updatingFunctions = true;
-    for (auto *control : {clipboardSync, dictionarySync, phraseSync})
-      control->setEnabled(false);
-    runAccount(
-        &window, {"set-functions", QString::number(group), QString::number(mask)},
-        [&, group, mask](int code, const QJsonObject &result) {
-          updatingFunctions = false;
-          if (group != wetype::jsonInteger(syncState.value("group_id")) ||
-              code || !result.value("ok").toBool()) {
-            showFunctions(syncState.value("func_switch").toInt());
-            return;
-          }
-          writeSetting("device_clipboard_sync", bool(mask & 1));
-          writeSetting("device_dictionary_sync", bool(mask & 4));
-          writeSetting("device_phrase_sync", bool(mask & 2));
-          runAccount(&window, {"sync-now", "--refresh-state"},
-                     [](int, const QJsonObject &) {});
-        });
+  auto bindFunction = [&](Toggle *control, wetype::DeviceFunction field) {
+    QObject::connect(control, &QAbstractButton::toggled, &window, [&, field](bool checked) {
+      const auto group = wetype::jsonInteger(syncState.value("group_id"));
+      updatingFunctions = true;
+      for (auto *button : {clipboardSync, dictionarySync, phraseSync})
+        button->setEnabled(false);
+      runAccount(
+          &window, {"sync-now", "--set-functions", QString::number(group),
+                    QString::number(field.bit), QString::number(checked ? field.bit : 0)},
+          [&, group, field, checked](int code, const QJsonObject &result) {
+            updatingFunctions = false;
+            if (group != wetype::jsonInteger(syncState.value("group_id")) ||
+                code || !result.value("ok").toBool() ||
+                wetype::jsonInteger(result.value("group_id")) != group) {
+              showFunctions(int(wetype::jsonInteger(syncState.value("func_switch")) & 7));
+              QMessageBox::warning(&window, "设备开关未保存", result.value("error").toString(
+                  "请检查配对状态与网络后重试。"));
+              return;
+            }
+            showFunctions(result.value("enabled").toInt());
+            writeSetting(QString::fromLatin1(field.key), checked);
+          });
+    });
   };
-  QObject::connect(clipboardSync, &QAbstractButton::toggled, updateFunctions);
-  QObject::connect(dictionarySync, &QAbstractButton::toggled, updateFunctions);
-  QObject::connect(phraseSync, &QAbstractButton::toggled, updateFunctions);
+  bindFunction(clipboardSync, wetype::clipboardSync);
+  bindFunction(dictionarySync, wetype::dictionarySync);
+  bindFunction(phraseSync, wetype::phraseSync);
   devices.body->addWidget(rowsCard(
       {iconRow("icon_transfer_copy", "跨设备复制粘贴",
                "在电脑复制文字、图片后，手机上可立即粘贴", clipboardSync),
@@ -2138,7 +2135,7 @@ int main(int argc, char **argv) {
     if (!updatingFunctions &&
         (state.value("group_id") != syncState.value("group_id") ||
          state.value("func_switch") != syncState.value("func_switch")))
-      showFunctions(state.value("func_switch").toInt());
+      showFunctions(int(wetype::jsonInteger(state.value("func_switch")) & 7));
     suggestPairing->setVisible(!paired);
     if (state.value("devices") != syncState.value("devices")) {
       auto *layout = deviceRows->layout();

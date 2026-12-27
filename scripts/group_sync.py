@@ -1,4 +1,5 @@
 """Forward device-group snapshots to the running original input core."""
+import fcntl
 import json
 import os
 import socket
@@ -46,3 +47,41 @@ def request_group_sync(state, group, timeout=10):
            for name in ('group_id', 'func_switch', 'hotword_version')):
         raise ValueError('同步组件版本不匹配，请重启 Fcitx5 后重试')
     return response
+
+
+def query_group(account, state):
+    try:
+        cursor = int(json.loads((state / 'sync-runtime.json').read_bytes()).get('remote_version', 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        cursor = 0
+    group = account('group-info', str(max(0, cursor)))
+    if not isinstance(group, dict) or not group.get('ok'):
+        raise ValueError('无法获取设备组，请检查网络与配对状态')
+    if not group.get('group_id'):
+        raise ValueError('尚未关联设备，请先完成设备配对')
+    return group
+
+
+def change_functions(account, state, expected, changed, enabled):
+    """只合并这次编辑的位。用同一把锁串行化本机两个设置入口。"""
+    if expected <= 0 or not 0 < changed <= 7 or not 0 <= enabled <= 7:
+        raise ValueError('设备组开关参数无效')
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (state / 'functions.lock').open('a+') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError('正在修改设备组，请稍后重试') from error
+        group = query_group(account, state)
+        if group['group_id'] != expected:
+            raise ValueError('设备组已改变，请刷新后重试')
+        current = group.get('func_switch')
+        if type(current) is not int or not 0 <= current < 2**64:
+            raise ValueError('设备组开关状态无效')
+        mask = (current & ~changed) | (enabled & changed)
+        if current != mask:
+            reply = account('set-functions', str(expected), str(mask))
+            if not isinstance(reply, dict) or not reply.get('ok'):
+                raise ValueError('设备组开关未保存，请稍后重试')
+        # 不写守护进程的轮询快照，不把本机核心离线误报为远端写入失败。
+        return {'ok': True, 'group_id': expected, 'enabled': mask & 7}

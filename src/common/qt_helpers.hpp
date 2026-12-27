@@ -8,6 +8,7 @@
 #include <QLocalSocket>
 #include <QMouseEvent>
 #include <QProcess>
+#include <QStandardPaths>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -16,6 +17,14 @@
 #include <sys/file.h>
 
 namespace wetype {
+inline QString stateDirectory() {
+  const auto path = qEnvironmentVariable("WETYPE_STATE_DIR");
+  return path.isEmpty() ? QStandardPaths::writableLocation(
+                              QStandardPaths::GenericDataLocation) +
+                              "/fcitx5-wetypex/state"
+                        : path;
+}
+
 class RuntimeLease {
 public:
   bool acquire(const QString &root) {

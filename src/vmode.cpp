@@ -31,13 +31,6 @@
 #include <limits>
 #include <sys/file.h>
 #include <unistd.h>
-static QString stateDir() {
-  const auto override = qEnvironmentVariable("WETYPE_STATE_DIR");
-  return override.isEmpty() ? QStandardPaths::writableLocation(
-                                  QStandardPaths::GenericDataLocation) +
-                                  "/fcitx5-wetypex/state"
-                            : override;
-}
 static QString candidateIcon(const QString &name) {
   return QStandardPaths::locate(QStandardPaths::GenericDataLocation,
                                 "fcitx5-wetypex/ui/candidate-icons/" + name +
@@ -197,8 +190,8 @@ static void clearLayout(QLayout *layout) {
 }
 static bool sendAction(quint64 session, quint64 epoch, const QString &token,
                        const QString &action, const QString &text = {}) {
-  QDir().mkpath(stateDir());
-  QSaveFile file(stateDir() + "/vmode-action.json");
+  QDir().mkpath(wetype::stateDirectory());
+  QSaveFile file(wetype::stateDirectory() + "/vmode-action.json");
   if (!file.open(QIODevice::WriteOnly))
     return false;
   QJsonObject value{{"version", QDateTime::currentMSecsSinceEpoch()},
@@ -277,7 +270,7 @@ protected:
 };
 static QJsonArray hotwords() {
   QLocalSocket socket;
-  socket.connectToServer(stateDir() + "/control.sock");
+  socket.connectToServer(wetype::stateDirectory() + "/control.sock");
   if (!socket.waitForConnected(1000))
     return {};
   QJsonObject request{{"session", 1},
@@ -312,11 +305,11 @@ int main(int argc, char **argv) {
   std::fprintf(stderr, "WeTypeX V toolbar: %s%s\n",
                app.platformName().toUtf8().constData(),
                layerShell ? " / layer-shell, keyboard focus disabled" : "");
-  if (!QDir().mkpath(stateDir()))
+  if (!QDir().mkpath(wetype::stateDirectory()))
     return 73;
   // Keep the inode in place. Kernel ownership, rather than a PID saved on
   // disk, determines whether an instance is alive, including after SIGKILL.
-  QFile lock(stateDir() + "/vmode.lock");
+  QFile lock(wetype::stateDirectory() + "/vmode.lock");
   const int fd = ::open(QFile::encodeName(lock.fileName()).constData(),
                         O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0) {
@@ -443,7 +436,7 @@ int main(int argc, char **argv) {
   });
   QObject::connect(clipboard, &QPushButton::clicked, &window, [&] {
     QList<QPair<QString, QString>> items;
-    QFile file(stateDir() + "/clipboard-history.json");
+    QFile file(wetype::stateDirectory() + "/clipboard-history.json");
     if (file.open(QIODevice::ReadOnly))
       for (const auto &v : QJsonDocument::fromJson(file.readAll()).array())
         items.append({v.toString().left(60), v.toString()});

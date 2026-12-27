@@ -6,31 +6,33 @@ import pathlib
 import subprocess
 import sys
 
-def main():
-    if sys.argv[1:] not in ([], ["--refresh-state"]):
-        raise ValueError("用法: fcitx5-wetypex-sync [--refresh-state]")
-    refresh_state = sys.argv[1:] == ["--refresh-state"]
-    sys.path.insert(0, "@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex")
-    import preferences
+sys.path.insert(0, "@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex")
+import preferences
+from group_sync import change_functions, query_group, request_group_sync
+
+
+def account(*args):
     if preferences.offline():
-        raise ValueError("单机模式已开启，请关闭后再请求同步")
-    data = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home()/".local/share")
-    state = pathlib.Path(os.environ.get("WETYPE_STATE_DIR") or data/"fcitx5-wetypex/state")
-    try:
-        cursor = int(json.loads((state/"sync-runtime.json").read_bytes()).get("remote_version", 0))
-    except (OSError, ValueError, TypeError, AttributeError):
-        cursor = 0
+        raise ValueError("单机模式已开启或偏好不可读，无法请求同步")
     tool = os.environ.get("WETYPE_ACCOUNT_TOOL") or "@CMAKE_INSTALL_FULL_BINDIR@/fcitx5-wetypex-account"
-    result = subprocess.run([tool, "group-info", str(max(0, cursor))], capture_output=True, timeout=35)
-    group = json.loads(result.stdout) if result.stdout else {}
-    if result.returncode or not isinstance(group, dict) or not group.get("ok"):
-        raise ValueError("无法获取设备组，请检查网络与配对状态")
-    group_id, functions = int(group.get("group_id", 0)), int(group.get("func_switch", 0))
-    if not group_id:
-        raise ValueError("尚未关联设备，请先完成设备配对")
-    if not functions & 6 and not refresh_state:
+    try:
+        result = subprocess.run([tool, *args], capture_output=True, timeout=35)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("设备组请求超时") from error
+    return json.loads(result.stdout) if not result.returncode and result.stdout else {}
+
+
+def main(args):
+    data = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share")
+    state = pathlib.Path(os.environ.get("WETYPE_STATE_DIR") or data / "fcitx5-wetypex/state")
+    if len(args) == 4 and args[0] == "--set-functions":
+        return change_functions(account, state, *map(int, args[1:]))
+    if args not in ([], ["--refresh-state"]):
+        raise ValueError("用法: fcitx5-wetypex-sync [--refresh-state | --set-functions GROUP CHANGED ENABLED]")
+    group = query_group(account, state)
+    functions = int(group.get("func_switch", 0))
+    if not functions & 6 and not args:
         raise ValueError("个人词库和常用语同步均未开启，请先开启对应功能")
-    from group_sync import request_group_sync
     try:
         request_group_sync(state, group)
     except OSError as error:
@@ -38,9 +40,11 @@ def main():
     return {"ok": True, "requested": True,
             "dictionary_enabled": bool(functions & 4), "phrases_enabled": bool(functions & 2)}
 
+
 if __name__ == "__main__":
+    os.umask(0o077)
     try:
-        print(json.dumps(main(), ensure_ascii=False))
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-        print(json.dumps({"ok": False, "requested": False, "error": str(error)}, ensure_ascii=False))
+        print(json.dumps(main(sys.argv[1:])))
+    except (OSError, ValueError, TypeError) as error:
+        print(json.dumps({"ok": False, "requested": False, "error": str(error)}))
         raise SystemExit(1)

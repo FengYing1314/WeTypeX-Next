@@ -213,8 +213,8 @@ diff --git a/scripts/fcitx5-wetypex-sync.sh.in b/scripts/fcitx5-wetypex-sync.sh.
 +os.environ.setdefault("TZDIR", "@NIX_TZDIR@")
 +os.environ.setdefault("SSL_CERT_FILE", "@NIX_CA_BUNDLE@")
  
- def main():
-     if sys.argv[1:] not in ([], ["--refresh-state"]):
+ sys.path.insert(0, "@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex")
+ import preferences
 diff --git a/scripts/fcitx5-wetypex-syncd.sh.in b/scripts/fcitx5-wetypex-syncd.sh.in
 index 296022bd..f9ada372 100644
 --- a/scripts/fcitx5-wetypex-syncd.sh.in

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../common/device_functions.hpp"
 #include "../common/preferences.hpp"
 #include "config.hpp"
 #include <algorithm>
@@ -79,6 +80,22 @@ inline void engineOptions(json_object *request, const WeTypeConfig &config,
             bool(*config.shortcuts->vMode) &&
                 *inputConfig.mode != InputMode::Wubi);
 }
+inline int deviceMask(const WeTypeConfig &config) {
+  const auto &devices = *config.devices;
+  return (*devices.clipboardSync ? wetype::clipboardSync.bit : 0) |
+         (*devices.phraseSync ? wetype::phraseSync.bit : 0) |
+         (*devices.dictionarySync ? wetype::dictionarySync.bit : 0);
+}
+
+inline void loadDevicePreferences(WeTypeConfig &config, json_object *settings) {
+  auto *devices = config.devices.mutableValue();
+  devices->clipboardSync.setValue(
+      json_object_get_boolean(wire::get(settings, wetype::clipboardSync.key)));
+  devices->dictionarySync.setValue(
+      json_object_get_boolean(wire::get(settings, wetype::dictionarySync.key)));
+  devices->phraseSync.setValue(
+      json_object_get_boolean(wire::get(settings, wetype::phraseSync.key)));
+}
 inline void loadPreferences(WeTypeConfig &config, json_object *settings) {
   auto boolSetting = [&](const char *name, bool fallback) {
     auto *value = wire::get(settings, name);
@@ -129,13 +146,7 @@ inline void loadPreferences(WeTypeConfig &config, json_object *settings) {
           : CandidateLabelStyle::WeType);
   appearance->theme.setValue(static_cast<ThemeMode>(
       std::clamp(int(wire::number(settings, "theme_mode", 0)), 0, 2)));
-  auto *devices = config.devices.mutableValue();
-  devices->clipboardSync.setValue(
-      json_object_get_boolean(wire::get(settings, "device_clipboard_sync")));
-  devices->dictionarySync.setValue(
-      json_object_get_boolean(wire::get(settings, "device_dictionary_sync")));
-  devices->phraseSync.setValue(
-      json_object_get_boolean(wire::get(settings, "device_phrase_sync")));
+  loadDevicePreferences(config, settings);
   auto *voice = config.voice.mutableValue();
   voice->launchShortcut.setValue(boolSetting("voice_launch_shortcut", true));
   voice->holdShortcut.setValue(boolSetting("voice_hold_shortcut", true));
@@ -254,11 +265,6 @@ inline wire::Json serializePreferences(const WeTypeConfig &config) {
   }
   wire::put(json.get(), "clipboard_enabled",
             bool(config.phrases->clipboard.value()));
-  const auto &devices = *config.devices;
-  wire::put(json.get(), "device_clipboard_sync", bool(*devices.clipboardSync));
-  wire::put(json.get(), "device_dictionary_sync",
-            bool(*devices.dictionarySync));
-  wire::put(json.get(), "device_phrase_sync", bool(*devices.phraseSync));
 #if WETYPE_ENABLE_VOICE
   const auto &voice = *config.voice;
   wire::put(json.get(), "voice_provider",
