@@ -4,7 +4,7 @@
 
 ## 选择发行格式
 
-WeTypeX-Next 支持 x86-64 和 ARM64。可用安装包以[本项目的 Releases](https://github.com/FengYing1314/WeTypeX-Next/releases) 为准。没有正式版时请[从源码构建](#从源码构建)。
+WeTypeX-Next 支持 x86-64 和 ARM64。请按发行版和 CPU 架构选择[最新正式版](https://github.com/FengYing1314/WeTypeX-Next/releases/latest)中的安装包，也可[从源码构建](#从源码构建)。
 
 | 格式 | 文件名形式 | 构建基线 | 适用系统 |
 | --- | --- | --- | --- |

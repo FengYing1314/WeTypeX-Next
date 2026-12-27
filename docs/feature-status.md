@@ -4,7 +4,6 @@
 
 - **可用**：已用真实原版核心和服务结果验证。
 - **预览**：已接入原版实现，部分场景仍有已知限制。
-- **等待首次发布**：代码已接入，需在本仓库发布正式安装包后验证完整流程。
 - **不提供**：当前没有 Linux 实现。
 
 | 功能 | 状态 | 说明 |
@@ -35,7 +34,7 @@
 | V 模式 | 可用 | `v` 后按空格打开快捷栏；英文前缀继续输入，明确算式进入原版计算 |
 | 输入状态反馈 | 可用 | 中英、简繁图标与标签，语言、简繁、全半角及标点切换提示 |
 | 原版运行时更新与回退 | 可用 | 兼容清单内版本的后台准备、空闲切换、回退与清理，见[运行时更新、回退与清理](runtime-updates.md) |
-| 适配层自动更新 | 等待首次发布 | 每日从 [WeTypeX-Next Releases](https://github.com/FengYing1314/WeTypeX-Next/releases) 选择适合本机的最高完整正式版本，按 `SHA256SUMS` 校验后通过系统授权界面安装；Nix 由 Nix 配置更新 |
+| 适配层自动更新 | 预览 | 从 [WeTypeX-Next Releases](https://github.com/FengYing1314/WeTypeX-Next/releases) 检查适用的正式版，按 `SHA256SUMS` 校验后提示安装。首次从其他维护分支迁移需手动安装，Nix 由 Nix 配置更新 |
 | Linux x86-64 | 可用 | 全部发行格式 |
 | Linux ARM64 | 可用 | 原生 ARM64 CI 验证真实核心、TLS 与语音识别；物理 ARM 设备上的平板、实体键盘和麦克风体验尚未测试，见 [ARM64 支持](arm64.md) |
 | Flatpak 版 Fcitx5 扩展 | 预览 | 独立扩展、运行时准备、X11/Wayland 输入、配对请求和语音转写，见 [Flatpak 扩展](flatpak.md)；尚未上架 Flathub |

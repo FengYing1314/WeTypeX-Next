@@ -24,7 +24,7 @@
 </p>
 
 > [!NOTE]
-> **WeTypeX-Next 尚未发布首个正式版。** 目前可[从源码构建](docs/installation.md#从源码构建)。仓库中继承的 Git 标签记录了原项目的版本历史，其他仓库的同名安装包由各自的维护者发布。
+> 从原项目或其他维护分支迁移时，请先手动安装一次 [WeTypeX-Next 正式版](https://github.com/FengYing1314/WeTypeX-Next/releases/latest)，再重启 Fcitx5。已有配置和用户词库可继续使用，升级与回退见[运行时更新指南](docs/runtime-updates.md)。
 
 ## 项目来源与维护
 
