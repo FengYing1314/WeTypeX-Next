@@ -385,9 +385,12 @@ def client(kimpanel, pid):
     voice_key = 0xffc5  # F8
     context("SetSurroundingText", "(suu)", " ", 1, 1)
     commits.clear()
+    # 用真实设置变更重启核心，挂起 ready 信号，期间仍要能排队按键。
     HOLD.touch()
+    set_config("Input", "SmartInput", True)
+    wait(lambda: settings().get("smart_input"))
     compose("ni")
-    key(voice_key)
+    assert key(voice_key)
     HOLD.unlink()
     wait(lambda: VOICE.exists() and commits)
     assert commits == ["ni"], commits

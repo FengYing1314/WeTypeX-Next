@@ -661,7 +661,6 @@ class WeType : public InputMethodEngineV2 {
   bool ready_ = false, failed_ = false, backendUpdates_ = false;
   uint64_t activity_ = 0;
   uint64_t restartAt_ = 0, restartBackoff_ = 250000;
-  bool restartNeedsOpen_ = false;
   uint64_t syncTick_ = 0, updateTick_ = 0;
   uint64_t voiceWarmTick_ = 0;
   uint64_t lastVoiceVersion_ = 0;
@@ -3130,7 +3129,6 @@ class WeType : public InputMethodEngineV2 {
     runtimeRetryAt_ = stillPending || runtimeError ? time + 60000000 : 0;
     inbound_.clear();
     outbound_.clear();
-    restartNeedsOpen_ = true;
     for (const auto &[id, ref] : contexts_)
       if (auto *ic = ref.get()) {
         auto *s = ic->propertyFor(&factory_);
@@ -3144,18 +3142,7 @@ class WeType : public InputMethodEngineV2 {
           ic->updateUserInterface(UserInterfaceComponent::InputPanel);
         }
       }
-    if (!start()) {
-      failed_ = true;
-      scheduleRestart();
-    } else {
-      // Open the new sessions before replaying any input. A late open on the
-      // ready reply would otherwise discard keys queued behind a selection.
-      restartNeedsOpen_ = false;
-      for (const auto &[id, ref] : contexts_)
-        if (auto *ic = ref.get(); ic && ic->hasFocus() && state(ic)->active &&
-            !ic->capabilityFlags().test(CapabilityFlag::Password))
-          send(ic, "open");
-    }
+    startBackend();
     if (networkEnabled())
       startSync();
     auto keys = std::move(maintenanceKeys_);
@@ -3206,13 +3193,11 @@ class WeType : public InputMethodEngineV2 {
   void fail() {
     stop();
     failed_ = true;
-    restartNeedsOpen_ = true;
     scheduleRestart();
     invalidateSessions(true);
   }
   void invalidateSessions(bool preserveEnglish = false) {
     cancelVoice();
-    restartNeedsOpen_ = true;
     for (auto &[id, ref] : contexts_)
       if (auto *ic = ref.get()) {
         auto *s = ic->propertyFor(&factory_);
@@ -3254,11 +3239,24 @@ class WeType : public InputMethodEngineV2 {
         }
       }
   }
-  bool start() {
-    if (runtimePhase_ != RuntimePhase::Idle)
-      return true;
-    if (child_ > 0)
-      return true;
+  void startBackend() {
+    if (child_ > 0 || runtimePhase_ != RuntimePhase::Idle)
+      return;
+    if (!launchBackend()) {
+      failed_ = true;
+      scheduleRestart();
+      return;
+    }
+    // 设置重载、崩溃恢复和运行时切换都先打开已有会话。等 ready 后再发
+    // open 会清空启动期间排队的选词、快捷键和后续输入。
+    for (const auto &[id, ref] : contexts_)
+      if (auto *ic = ref.get(); ic && ic->hasFocus() &&
+          ic->propertyFor(&factory_)->active &&
+          !ic->capabilityFlags().test(CapabilityFlag::Password) &&
+          !send(ic, "open"))
+        return;
+  }
+  bool launchBackend() {
     int to[2], from[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, to) < 0)
       return false;
@@ -3372,7 +3370,10 @@ class WeType : public InputMethodEngineV2 {
       s->selectionPending = false;
       s->deferredKeys.clear();
     }
-    if (child_ <= 0 && !start()) {
+    if (runtimePhase_ != RuntimePhase::Idle)
+      return false;
+    // 恢复计时器触发前的首条输入也会在宿主按需创建会话。
+    if (child_ <= 0 && !launchBackend()) {
       failed_ = true;
       scheduleRestart();
       panel(ic, s);
@@ -3439,14 +3440,6 @@ class WeType : public InputMethodEngineV2 {
       failed_ = false;
       restartBackoff_ = 250000;
       activity_ = now(CLOCK_MONOTONIC);
-      if (restartNeedsOpen_) {
-        restartNeedsOpen_ = false;
-        for (auto &[id, ref] : contexts_)
-          if (auto *ic = ref.get();
-              ic && ic->hasFocus() && ic->propertyFor(&factory_)->active &&
-              !ic->capabilityFlags().test(CapabilityFlag::Password))
-            send(ic, "open");
-      }
       return;
     }
     auto id = wire::number(j.get(), "session");
@@ -3978,8 +3971,7 @@ public:
             fail();
           if (child_ <= 0 && restartAt_ && time >= restartAt_) {
             restartAt_ = 0;
-            if (!start())
-              scheduleRestart();
+            startBackend();
           }
           if (WETYPE_ENABLE_VOICE && time >= syncTick_ + (voicePending_ ? 40000 : 1000000)) {
             syncTick_ = time;
@@ -4005,10 +3997,7 @@ public:
           source->setEnabled(true);
           return true;
         });
-    if (!start()) {
-      failed_ = true;
-      scheduleRestart();
-    }
+    startBackend();
   }
   const Configuration *getConfig() const override {
     settingsForm_ = config_;
@@ -4103,10 +4092,7 @@ private:
     englishDictionary_.reset();
     stop();
     invalidateSessions();
-    if (!start()) {
-      failed_ = true;
-      scheduleRestart();
-    }
+    startBackend();
   }
 public:
   ~WeType() override {
