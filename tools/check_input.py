@@ -47,7 +47,14 @@ def launch():
         (root / "fonts").mkdir()
         (root / "fonts.conf").write_text("<fontconfig><dir>/test/fonts</dir><cachedir>/test/cache</cachedir></fontconfig>")
         (root / "config/fcitx5/profile").write_text(PROFILE)
-        (root / CONFIG.relative_to(ROOT)).write_text('{"auto_update":false,"smart_input":true,"auto_space":true,"auto_space_digit":true,"voice_launch_key":"F8"}')
+        (root / CONFIG.relative_to(ROOT)).write_text(json.dumps(dict(
+            auto_update=False, smart_input=True, auto_space=True, auto_space_digit=True,
+            voice_launch_key="F8", language_switch_keys="F9", english_completion=True)))
+        dictionary = root / "data/fcitx5/spell/en_dict.fscd"
+        dictionary.parent.mkdir(parents=True)
+        words = (b"the", b"that", b"then", b"this", b"these", b"those", b"there")
+        dictionary.write_bytes(b"FSCD0000" + len(words).to_bytes(4, "little") +
+                               b"".join(b"\x01\x00" + word + b"\0" for word in words))
         (root / "isolated-state/sync-state.json").write_text('{"group_id":8,"func_switch":3}')
         (root / "config/fcitx5/wetype-local.tsv").write_text("dizhang\t第5章\n", encoding="utf-8")
         shutil.copy(__file__, root / "client.py")
@@ -55,21 +62,33 @@ def launch():
             helper = root / name
             helper.write_text(f'#!/bin/sh\nexec /usr/bin/python3 /test/client.py {name} "$@"\n')
             helper.chmod(0o700)
+        # 不依赖主机已安装的同名程序或空挂载点。/usr/bin 和 /usr/share 在
+        # 沙盒内独立构造，其余 Fcitx 数据和系统工具按需从只读目录查找。
+        [addon] = prefix.glob("lib*/**/fcitx5/wetypex.so")
+        [host] = prefix.glob("lib*/**/fcitx5-wetypex/wetypex-engine-host")
+        module_dirs = [str(path.parent) for path in Path("/usr").glob("lib*/fcitx5/libdbus.so")]
+        module_dirs += [str(path.parent) for path in Path("/usr").glob("lib*/*/fcitx5/libdbus.so")]
         command = ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent",
-                   "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc",
-                   "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
-                   "--symlink", "usr/bin", "/bin", "--proc", "/proc", "--dev", "/dev",
+                   "--ro-bind", "/usr", "/system", "--ro-bind", "/etc", "/etc",
+                   "--ro-bind", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+                   "--ro-bind", "/usr/lib", "/usr/lib", "--ro-bind-try", "/usr/lib64", "/usr/lib64",
+                   "--ro-bind", "/bin", "/bin", "--proc", "/proc", "--dev", "/dev",
                    "--tmpfs", "/tmp", "--bind", root, "/test", "--chdir", "/test",
                    "--ro-bind", opts.runtime.resolve(strict=True), "/input",
                    "--bind", root / "work", "/work",
-                   "--ro-bind", prefix / "lib/fcitx5-wetypex", "/support"]
-        for name in ["lib/fcitx5/wetypex.so", "share/fcitx5/addon/wetypex.conf",
-                     "share/fcitx5/inputmethod/wetypex.conf", "share/fcitx5-wetypex",
-                     "bin/fcitx5-wetypex-sync"]:
-            command += ["--ro-bind", prefix / name, "/usr/" + name]
+                   "--ro-bind", host.parent, "/support", "--ro-bind", addon.parent, "/addons",
+                   "--ro-bind-try", "/usr/share/X11", "/usr/share/X11",
+                   "--ro-bind-try", "/usr/share/xkeyboard-config-2", "/usr/share/xkeyboard-config-2",
+                   "--ro-bind", "/usr/share/dbus-1", "/usr/share/dbus-1",
+                   "--ro-bind", prefix / "share/fcitx5", "/usr/share/fcitx5",
+                   "--ro-bind", prefix / "share/fcitx5-wetypex", "/usr/share/fcitx5-wetypex",
+                   "--ro-bind", prefix / "bin/fcitx5-wetypex-sync", "/usr/bin/fcitx5-wetypex-sync"]
+        for exe in ("dbus-daemon", "dbus-run-session", "env", "python3", "fcitx5"):
+            command += ["--ro-bind", "/usr/bin/" + exe, "/usr/bin/" + exe]
         for name in ["account", "voice", "ai", "vmode", "update"]:
             command += ["--ro-bind", root / name, "/usr/bin/fcitx5-wetypex-" + name]
-        env = dict(PATH="/usr/bin", HOME="/test", USER="test", LANG="C.UTF-8",
+        env = dict(PATH="/usr/bin:/system/bin", HOME="/test", USER="test", LANG="C.UTF-8",
+                   XDG_DATA_DIRS="/usr/share:/system/share", FCITX_ADDON_DIRS=os.pathsep.join(["/addons", *module_dirs]),
                    XDG_RUNTIME_DIR="/test/dbus", XDG_CONFIG_HOME="/test/config",
                    XDG_DATA_HOME="/test/data", XDG_CACHE_HOME="/test/cache",
                    XDG_STATE_HOME="/test/state", WETYPE_STATE_DIR=str(STATE),
@@ -132,7 +151,7 @@ def helper(role, args):
             print(json.dumps({"ok": not (ROOT / "reject").exists()}))
 
 
-def client(kimpanel):
+def client(kimpanel, pid):
     from gi.repository import GLib, Gio
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     name = "org.fcitx.Fcitx5"
@@ -173,6 +192,8 @@ def client(kimpanel):
         return json.loads(CONFIG.read_bytes())
 
     wait((ROOT / "ready").exists, 55)
+    loaded = Path(f"/proc/{pid}/maps").read_bytes()
+    assert b"/addons/wetypex.so" in loaded, "未加载暂存的 Fcitx 插件"
     ic = call("/org/freedesktop/portal/inputmethod", "org.fcitx.Fcitx.InputMethod1",
               "CreateInputContext", "(a(ss))", [("program", "regression"), ("display", "test")])[0]
     commits, candidates = [], []
@@ -289,7 +310,7 @@ def client(kimpanel):
 
     # 先记录本次学习状态下的选中项，再取消并以相同拼写重放快速输入。
     escape, page_down, down, right = 0xff1b, 0xff56, 0xff54, 0xff53
-    for spelling, nav in (("shi", page_down), ("zhong", down), ("hao", right)):
+    for spelling, nav in (("shi", page_down), ("zhong", down), ("hao", right), ("xiao", "=")):
         compose_snapshot(spelling)
         wait(lambda: len(candidates) >= 3)
         first = candidates[0]
@@ -322,6 +343,19 @@ def client(kimpanel):
     context("SetSurroundingText", "(suu)", "", 0, 0)
     assert len(ai_events()) == 1
     print("数字键、点击和 V 工具栏保留原文，后续普通输入继续加空格，通过")
+
+    language_switch = 0xffc6  # F9
+    assert key(language_switch)
+    compose("th")
+    wait(lambda: len(candidates) == 5)
+    first_page = candidates.copy()
+    assert key(page_down)
+    key(right)
+    wait(lambda: cursor == 1)
+    assert candidates == first_page
+    commit(0xff09, first_page[1])  # Tab
+    assert key(language_switch)
+    print("英文单页补全保留输入，方向键与 Tab 选择高亮词，通过")
 
     # 独立工具栏不可用时触发 Fcitx 原生菜单，不访问系统剪贴板。
     history = STATE / "clipboard-history.json"
@@ -542,7 +576,7 @@ def run():
         args.append("--ui=kimpanel")
     with subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as fcitx:
         try:
-            client(kimpanel)
+            client(kimpanel, fcitx.pid)
         finally:
             HOLD.unlink(missing_ok=True)
             fcitx.terminate()
