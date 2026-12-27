@@ -72,6 +72,11 @@
 extern char **environ;
 namespace {
 using namespace fcitx;
+static bool preferencesMissing(const std::filesystem::path &path) {
+  std::error_code error;
+  return std::filesystem::symlink_status(path, error).type() ==
+         std::filesystem::file_type::not_found;
+}
 template <typename Context, typename Flag, typename = void>
 struct HasCursorCommit : std::false_type {};
 template <typename Context, typename Flag>
@@ -1835,6 +1840,16 @@ class WeType : public InputMethodEngineV2 {
     s->symbolAutoState = 0;
     return true;
   }
+  void enforceBuildFeatures() {
+    if (!WETYPE_ENABLE_AI)
+      config_.shortcuts.mutableValue()->aiAssistant.setValue(false);
+    if (!WETYPE_ENABLE_VOICE) {
+      auto *voice = config_.voice.mutableValue();
+      voice->launchShortcut.setValue(false);
+      voice->holdShortcut.setValue(false);
+      voice->smartPolish.setValue(false);
+    }
+  }
   static std::filesystem::path configPath() {
     const char *config = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
     return (config && *config ? std::filesystem::path(config)
@@ -1882,7 +1897,10 @@ class WeType : public InputMethodEngineV2 {
   }
   bool rememberPunctuation(bool chinese) {
     // Patch only this preference; settings edited by another UI stay intact.
-    std::ifstream file(configPath());
+    const auto readPath = preferencesMissing(configPath())
+                              ? std::filesystem::path(WETYPE_DEFAULT_SETTINGS)
+                              : configPath();
+    std::ifstream file(readPath);
     std::string bytes(16385, '\0');
     file.read(bytes.data(), bytes.size());
     bytes.resize(file.gcount());
@@ -1900,6 +1918,10 @@ class WeType : public InputMethodEngineV2 {
   void reloadSettings() {
     finishNumericPreviews();
     std::ifstream f(configPath());
+    if (!f && preferencesMissing(configPath())) {
+      f.clear();
+      f.open(WETYPE_DEFAULT_SETTINGS);
+    }
     std::string bytes(16385, '\0');
     f.read(bytes.data(), bytes.size());
     bytes.resize(f.gcount());
@@ -2149,10 +2171,14 @@ class WeType : public InputMethodEngineV2 {
       if (j && json_object_is_type(j.get(), json_type_object))
         json_object_object_del(j.get(), key);
     engineSettings_ = std::move(j);
+    enforceBuildFeatures();
   }
   void saveNativeConfig() {
     const auto path = configPath();
-    std::ifstream oldFile(path);
+    const auto readPath = preferencesMissing(path)
+                              ? std::filesystem::path(WETYPE_DEFAULT_SETTINGS)
+                              : path;
+    std::ifstream oldFile(readPath);
     std::string oldBytes((std::istreambuf_iterator<char>(oldFile)), {});
     auto json = wire::parse(oldBytes);
     if (!json || !json_object_is_type(json.get(), json_type_object))
@@ -2218,7 +2244,6 @@ class WeType : public InputMethodEngineV2 {
     wire::put(json.get(), "fuzzy_eng_ong", bool(*input.fuzzyEngOng));
     const auto &appearance = *config_.appearance;
     wire::put(json.get(), "page_size", int64_t(*appearance.pageSize));
-    wire::put(json.get(), "candidate_size", int64_t(*appearance.candidateSize));
     wire::put(json.get(), "vertical", bool(*appearance.vertical));
     wire::put(json.get(), "auto_space", bool(*appearance.autoSpace));
     wire::put(json.get(), "auto_space_english",
@@ -2234,7 +2259,10 @@ class WeType : public InputMethodEngineV2 {
                                   wetype_config::CandidateLabelStyle::Fcitx
                               ? "fcitx"
                               : "wetype"));
-    wire::put(json.get(), "theme_mode", int64_t(*appearance.theme));
+    if (WETYPE_ENABLE_THEME) {
+      wire::put(json.get(), "candidate_size", int64_t(*appearance.candidateSize));
+      wire::put(json.get(), "theme_mode", int64_t(*appearance.theme));
+    }
     wire::put(json.get(), "clipboard_enabled",
               bool(config_.phrases->clipboard.value()));
     const auto &devices = *config_.devices;
@@ -2243,6 +2271,7 @@ class WeType : public InputMethodEngineV2 {
     wire::put(json.get(), "device_dictionary_sync",
               bool(*devices.dictionarySync));
     wire::put(json.get(), "device_phrase_sync", bool(*devices.phraseSync));
+#if WETYPE_ENABLE_VOICE
     const auto &voice = *config_.voice;
     wire::put(json.get(), "voice_provider", std::string(*voice.provider == wetype_config::VoiceProviderMode::Local ? "local" : "original"));
     wire::put(json.get(), "local_voice_model", *voice.localModel);
@@ -2268,10 +2297,13 @@ class WeType : public InputMethodEngineV2 {
             ? "空格替换标点"
             : "智能标点";
     wire::put(json.get(), "voice_punctuation", std::string(punctuation));
+#endif
     const auto &shortcuts = *config_.shortcuts;
     wire::put(json.get(), "shift_switch", bool(*shortcuts.shiftSwitch));
     wire::put(json.get(), "ctrl_switch", bool(*shortcuts.ctrlSwitch));
+#if WETYPE_ENABLE_AI
     wire::put(json.get(), "ai_assistant", bool(*shortcuts.aiAssistant));
+#endif
     wire::put(json.get(), "v_mode", bool(*shortcuts.vMode));
     wire::put(json.get(), "half_full_switch", bool(*shortcuts.halfFull));
     wire::put(json.get(), "punctuation_switch",
@@ -2292,7 +2324,9 @@ class WeType : public InputMethodEngineV2 {
       wire::put(json.get(), name, Key::keyListToString(*option));
     };
     saveKeys("language_switch_keys", shortcuts.languageSwitchKeys);
+#if WETYPE_ENABLE_AI
     saveKeys("ai_assistant_keys", shortcuts.aiAssistantKeys);
+#endif
     saveKeys("v_mode_keys", shortcuts.vModeKeys);
     saveKeys("half_full_keys", shortcuts.halfFullKeys);
     saveKeys("punctuation_switch_keys", shortcuts.punctuationSwitchKeys);
@@ -2306,7 +2340,7 @@ class WeType : public InputMethodEngineV2 {
     reloadSettings();
   }
   void applyAppearance(bool themeChanged, bool sizeChanged) {
-    if (!themeChanged && !sizeChanged)
+    if (!WETYPE_ENABLE_THEME || (!themeChanged && !sizeChanged))
       return;
     const char *configHome = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
     std::filesystem::path path =
@@ -2419,6 +2453,8 @@ class WeType : public InputMethodEngineV2 {
     }
   }
   bool voiceControl(const char *operation, bool traditional = false) {
+    if (!WETYPE_ENABLE_VOICE)
+      return false;
     std::ifstream input(stateDirectory() / "voice/control.json");
     std::string bytes(1025, '\0');
     input.read(bytes.data(), bytes.size());
@@ -2478,6 +2514,8 @@ class WeType : public InputMethodEngineV2 {
     return networkEnabled_ || *config_.voice->provider == wetype_config::VoiceProviderMode::Local;
   }
   void primeVoice() {
+    if (!WETYPE_ENABLE_VOICE)
+      return;
     voiceWarmTick_ = now(CLOCK_MONOTONIC);
     if (voiceAvailable() &&
         ((*config_.voice->launchShortcut && !config_.voice->launchKey->empty()) ||
@@ -2505,6 +2543,8 @@ class WeType : public InputMethodEngineV2 {
     return false;
   }
   void startVoice(InputContext *ic, bool hold) {
+    if (!WETYPE_ENABLE_VOICE)
+      return;
     if (voicePending_ || ic->capabilityFlags().test(CapabilityFlag::Password))
       return;
     auto *s = state(ic);
@@ -2587,6 +2627,8 @@ class WeType : public InputMethodEngineV2 {
         panel(ic, ic->propertyFor(&factory_));
   }
   void receiveVoice() {
+    if (!WETYPE_ENABLE_VOICE)
+      return;
     if (voicePending_ && voiceDaemonPid_ > 1 &&
         kill(voiceDaemonPid_, 0) < 0 && errno == ESRCH) {
       cancelVoice(false);
@@ -4474,11 +4516,11 @@ public:
             if (!start())
               scheduleRestart();
           }
-          if (time >= syncTick_ + (voicePending_ ? 40000 : 1000000)) {
+          if (WETYPE_ENABLE_VOICE && time >= syncTick_ + (voicePending_ ? 40000 : 1000000)) {
             syncTick_ = time;
             receiveVoice();
           }
-          if (focused && voiceAvailable() && !runtimePending_ && time >= voiceWarmTick_ + 60000000)
+          if (WETYPE_ENABLE_VOICE && focused && voiceAvailable() && !runtimePending_ && time >= voiceWarmTick_ + 60000000)
             primeVoice();
           pollVModeWindow();
           if (*config_.update->autoUpdate &&
@@ -4523,6 +4565,7 @@ public:
     const auto oldTheme = *config_.appearance->theme;
     const auto oldSize = *config_.appearance->candidateSize;
     config_.load(raw, true);
+    enforceBuildFeatures();
     const bool themeChanged = *config_.appearance->theme != oldTheme;
     const bool sizeChanged = *config_.appearance->candidateSize != oldSize;
     saveNativeConfig();
@@ -5464,8 +5507,8 @@ public:
       return;
     if (ic->capabilityFlags().test(CapabilityFlag::Password))
       return;
-    if (networkEnabled_ && !s->vMode && s->preedit.empty() &&
-        *config_.shortcuts->aiAssistant &&
+    if (WETYPE_ENABLE_AI && networkEnabled_ && !s->vMode &&
+        s->preedit.empty() && *config_.shortcuts->aiAssistant &&
         key.checkKeyList(*config_.shortcuts->aiAssistantKeys)) {
       const auto &surrounding = ic->surroundingText();
       if (surrounding.isValid() && surrounding.cursor()) {

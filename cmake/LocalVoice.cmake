@@ -1,6 +1,6 @@
 # Native offline inference uses only Rust's standard library. No Cargo index,
 # package downloads, model weights, or CPU-native build flags are involved.
-if(NOT DEFINED WETYPE_ENABLE_VOICE OR WETYPE_ENABLE_VOICE)
+if(WETYPE_ENABLE_VOICE)
   find_program(WETYPE_RUSTC rustc)
   if(NOT WETYPE_RUSTC)
     message(FATAL_ERROR "Install rustc 1.73+ to build offline voice")

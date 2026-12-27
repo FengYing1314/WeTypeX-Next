@@ -4,6 +4,10 @@ umask 077
 
 command_name="${1:-}"
 if [ "$command_name" = voice-file ]; then
+  if [ "@WETYPE_VOICE_ENABLED@" != 1 ]; then
+    echo 'WeTypeX voice input is disabled by the package configuration.' >&2
+    exit 78
+  fi
   exec @CMAKE_INSTALL_FULL_BINDIR@/fcitx5-wetypex-voice transcribe "${2:-}"
 fi
 if [ "$command_name" = network-info ]; then
@@ -113,16 +117,6 @@ if not valid:
     raise SystemExit("apply-cos-token requires a JSON object up to 1024 bytes")
 PY
     ;;
-  voice-file)
-    operation_name=WETYPE_VOICE_FILE
-    operation_value=/work/business/voice-input.opus
-    voice_source="${2:-}"
-    test -f "$voice_source" || { echo "voice-file requires an Opus file" >&2; exit 64; }
-    voice_size="$(wc -c < "$voice_source")"
-    test "$voice_size" -gt 0 -a "$voice_size" -le 8388608 || {
-      echo "voice file must be 1..8388608 bytes" >&2; exit 64
-    }
-    ;;
   p2p-code)
     operation_name=WETYPE_P2P_CODE
     operation_value=1
@@ -189,11 +183,6 @@ if [ "$command_name" = send-image-cos ]; then
   cp "$cos_json_source" "$state/business/clipboard-upload.json"
   chmod 600 "$state/business/clipboard-upload.json"
   trap 'rm -f "$state/business/clipboard-upload.json"' EXIT
-fi
-if [ "$command_name" = voice-file ]; then
-  cp "$voice_source" "$state/business/voice-input.opus"
-  chmod 600 "$state/business/voice-input.opus"
-  trap 'rm -f "$state/business/voice-input.opus"' EXIT
 fi
 if { [ "$command_name" = p2p-code ] || [ "$command_name" = p2p-init ] || [ "$command_name" = p2p-update ]; } && [ -n "${p2p_info_source:-}" ]; then
   cp "$p2p_info_source" "$state/business/p2p-info.json"
@@ -312,13 +301,6 @@ elif command == "apply-cos-token":
               "download_url": download_url,
               "file_size_limit_in_kb": data.get("cos_file_size_limit_in_kb", 0),
               "error": transport_error, "service_error": service_error}
-elif command == "voice-file":
-    text = data.get("voice_text", "")
-    result = {"ok": transport_error == 0 and bool(text),
-              "text": text,
-              "payload": data.get("voice_payload", ""),
-              "error": transport_error,
-              "response_bytes": data.get("pairing_response_bytes", 0)}
 elif command in ("p2p-code", "p2p-init"):
     service_error = data.get("response_error_code", -1)
     code = data.get("transfer_code", "")

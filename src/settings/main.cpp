@@ -59,7 +59,9 @@ static QString configDir() {
 }
 static QJsonObject readSettings() {
   const QString current = configDir() + "/wetypex.json";
-  QFile file(current);
+  const QFileInfo info(current);
+  QFile file(!info.exists() && !info.isSymLink()
+                 ? QStringLiteral(WETYPE_DEFAULT_SETTINGS) : current);
   if (!file.open(QIODevice::ReadOnly))
     return {};
   return QJsonDocument::fromJson(file.readAll()).object();
@@ -109,9 +111,17 @@ static bool writeSetting(const QString &key, const QJsonValue &value) {
       settings.value(key) == value)
     return true;
   settings[key] = value;
-  if (!writeFile(configDir() + "/wetypex.json",
-                 QJsonDocument(settings).toJson()))
+  const auto bytes = QJsonDocument(settings).toJson(QJsonDocument::Compact);
+  if (bytes.size() > 16384) {
+    QMessageBox::warning(QApplication::activeWindow(), "设置未保存",
+                         "偏好内容超过 16 KiB，请减少大段配置内容后重试。");
     return false;
+  }
+  if (!writeFile(configDir() + "/wetypex.json", bytes)) {
+    QMessageBox::warning(QApplication::activeWindow(), "设置未保存",
+                         "无法写入偏好文件，请检查配置目录的权限和可用空间。");
+    return false;
+  }
   QDBusInterface controller("org.fcitx.Fcitx5", "/controller",
                             "org.fcitx.Fcitx.Controller1");
   controller.asyncCall("ReloadAddonConfig", "wetypex");
@@ -320,6 +330,7 @@ static bool editHotword(QWidget *owner, const QJsonObject &existing = {}) {
     dialog.accept();
   });
   return dialog.exec() == QDialog::Accepted;
+#if WETYPE_ENABLE_THEME
 }
 static QMap<QString, QString> readAppearance() {
   QMap<QString, QString> result;
@@ -340,6 +351,7 @@ static QMap<QString, QString> readAppearance() {
     result[line.left(equals).trimmed()] = value;
   }
   return result;
+#endif
 }
 static QFrame *rowsCard(const QList<QWidget *> &rows) {
   auto *frame = card();
@@ -1008,6 +1020,7 @@ public:
     if (value) refresh();
   }
 };
+#if WETYPE_ENABLE_THEME
 static bool applyClassicTheme(int mode, std::optional<int> size,
                               bool themeChanged, QLabel *status,
                               const QString &family = {}) {
@@ -1062,6 +1075,7 @@ static bool applyClassicTheme(int mode, std::optional<int> size,
   return true;
 }
 
+#endif
 using ToggleSpec = std::tuple<QString, QString, bool>;
 static void runToggleDialog(QWidget *owner, const QString &title,
                             const QList<ToggleSpec> &options) {
@@ -1148,7 +1162,9 @@ int main(int argc, char **argv) {
   app.setWindowIcon(appIcon());
   const auto args = app.arguments();
   const auto settings = readSettings();
+#if WETYPE_ENABLE_THEME
   const auto appearance = readAppearance();
+#endif
   app.setStyleSheet(R"(
     * { font-family:"Microsoft YaHei","Noto Sans CJK SC",sans-serif; font-size:14px; color:#202124; }
     QWidget#windowSurface,QWidget#contentPage,QScrollArea#pageScroll,QScrollArea#pageScroll>QWidget>QWidget { background:#f7f7f7; }
@@ -1230,11 +1246,15 @@ int main(int argc, char **argv) {
     item->setSizeHint({190, 40});
     navigation->addItem(item);
   }
+  navigation->item(1)->setData(Qt::UserRole, QStringLiteral("voiceNavigation"));
+#if !WETYPE_ENABLE_VOICE
+  navigation->item(1)->setHidden(true);
+#endif
   sideLayout->addWidget(navigation, 1);
   auto *deviceNotice = new QLabel(sidebar);
   deviceNotice->setFixedSize(8, 8);
   deviceNotice->setStyleSheet("background:#ff5151;border-radius:4px;");
-  deviceNotice->move(179, 282);
+  deviceNotice->move(179, WETYPE_ENABLE_VOICE ? 282 : 241);
   deviceNotice->raise();
   root->addWidget(sidebar);
   auto *right = new QWidget;
@@ -1423,7 +1443,9 @@ int main(int argc, char **argv) {
                   true, "standalone"))}));
   pages->addWidget(input.widget);
 
+#if WETYPE_ENABLE_VOICE
   auto voice = page("语音输入");
+  voice.widget->setObjectName("voicePage");
   auto *voiceHero = card();
   auto *voiceHeroLayout = new QVBoxLayout(voiceHero);
   voiceHeroLayout->setContentsMargins(16, 18, 16, 18);
@@ -1611,6 +1633,13 @@ int main(int argc, char **argv) {
                     polishToggle,
                     64)}));
   pages->addWidget(voice.widget);
+#else
+  // Keep every navigation row mapped to its original page index.
+  auto *voicePlaceholder = new QWidget;
+  voicePlaceholder->setObjectName("voicePage");
+  voicePlaceholder->setEnabled(false);
+  pages->addWidget(voicePlaceholder);
+#endif
 
   auto phrases = page("", false);
   phrases.widget->layout()->setContentsMargins(20, 0, 22, 0);
@@ -1758,6 +1787,7 @@ int main(int argc, char **argv) {
   auto visual = page("外观", false);
   auto *preview = new CandidatePreview;
   visual.body->addWidget(preview);
+#if WETYPE_ENABLE_THEME
   auto *candidateSize = new QSlider(Qt::Horizontal);
   candidateSize->setRange(10, 18);
   const auto currentFont = wetype::parseCandidateFont(
@@ -1810,6 +1840,10 @@ int main(int argc, char **argv) {
                                                                      : 1;
   theme->setCurrentIndex(themeMode);
   visual.body->addWidget(rowsCard({row("主题模式", {}, theme, 48)}));
+#else
+  visual.body->addWidget(rowsCard({row(
+      "候选窗外观", "字体、字号和深浅模式沿用桌面主题设置", nullptr, 64)}));
+#endif
   auto *preeditPosition = new QComboBox;
   preeditPosition->addItems({"输入框内", "候选框内"});
   preeditPosition->setCurrentIndex(
@@ -1854,6 +1888,7 @@ int main(int argc, char **argv) {
                                              : QStringLiteral("wetype"));
                      updatePreview();
                    });
+#if WETYPE_ENABLE_THEME
   auto *appearanceStatus = new QLabel;
   appearanceStatus->setObjectName("rowSubtitle");
   visual.body->addWidget(appearanceStatus);
@@ -1909,6 +1944,7 @@ int main(int argc, char **argv) {
         if (applyClassicTheme(index, std::nullopt, true, appearanceStatus))
           writeSetting("theme_mode", index);
       });
+#endif
   pages->addWidget(visual.widget);
 
   auto shortcuts = page("快捷键");
@@ -1934,18 +1970,23 @@ int main(int argc, char **argv) {
   }
   if (vModeTriggers.isEmpty())
     vModeTriggers << QStringLiteral("未绑定");
-  shortcuts.body->addWidget(rowsCard(
-      {row("快捷使用", {}, nullptr, 44),
-       shortcutRow("AI 助手  Beta",
-                   wetype::settingBool(settings.value("ai_assistant"), true),
-                   {"="}, "输入后按「=」可使用 AI 提问、表情推荐等功能", true,
-                   "ai_assistant"),
-       shortcutRow("V 模式",
-                   wetype::settingBool(settings.value("v_mode"), true), vModeTriggers,
-                   usesBareV ? "v 后按空格打开；可继续输入英文或 v1+1 等计算式"
-                             : "使用已配置的按键直接打开，仅在中文全拼中生效",
-                   true, "v_mode")}));
-  shortcuts.body->addWidget(rowsCard(
+  QList<QWidget *> quickShortcutRows = {row("快捷使用", {}, nullptr, 44)};
+#if WETYPE_ENABLE_AI
+  auto *aiShortcutRow = shortcutRow(
+      "AI 助手  Beta",
+      wetype::settingBool(settings.value("ai_assistant"), true), {"="},
+      "输入后按「=」可使用 AI 提问、表情推荐等功能", true, "ai_assistant");
+  aiShortcutRow->setObjectName("aiShortcutRow");
+  quickShortcutRows.append(aiShortcutRow);
+#endif
+  quickShortcutRows.append(shortcutRow(
+      "V 模式", wetype::settingBool(settings.value("v_mode"), true), vModeTriggers,
+      usesBareV ? "v 后按空格打开；可继续输入英文或 v1+1 等计算式"
+                : "使用已配置的按键直接打开，仅在中文全拼中生效",
+      true, "v_mode"));
+  shortcuts.body->addWidget(rowsCard(quickShortcutRows));
+#if WETYPE_ENABLE_VOICE
+  auto *voiceShortcutCard = rowsCard(
       {row("语音输入", "在其他应用的文本框中使用；点击按键可修改", nullptr, 62),
        voiceShortcutRow("启动语音输入",
                         "按下启动或结束；\n空格结束，回车上屏，Esc 取消",
@@ -1953,7 +1994,10 @@ int main(int argc, char **argv) {
                         "Control+Super+Shift_L"),
        voiceShortcutRow("按住说话", "按住可语音输入，松手结束",
                         "voice_hold_shortcut", "voice_hold_key",
-                        "Control+Super_L")}));
+                        "Control+Super_L")});
+  voiceShortcutCard->setObjectName("voiceShortcutCard");
+  shortcuts.body->addWidget(voiceShortcutCard);
+#endif
   shortcuts.body->addWidget(rowsCard(
       {row("输入状态切换", {}, nullptr, 44),
        shortcutRow(
@@ -2408,11 +2452,16 @@ int main(int argc, char **argv) {
   pages->addWidget(about.widget);
 
   QObject::connect(navigation, &QListWidget::currentRowChanged, pages,
-                   &QStackedWidget::setCurrentIndex);
+                   [=](int index) {
+                     if (index >= 0 && !navigation->item(index)->isHidden())
+                       pages->setCurrentIndex(index);
+                   });
   navigation->setCurrentRow(0);
   int pageArg = args.indexOf("--page");
-  if (pageArg >= 0 && pageArg + 1 < args.size())
-    navigation->setCurrentRow(qBound(0, args[pageArg + 1].toInt(), 7));
+  if (pageArg >= 0 && pageArg + 1 < args.size()) {
+    const int index = qBound(0, args[pageArg + 1].toInt(), 7);
+    navigation->setCurrentRow(navigation->item(index)->isHidden() ? 0 : index);
+  }
   window.show();
   QTimer::singleShot(0, close, [close] {
     close->raise();

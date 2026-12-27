@@ -1,6 +1,7 @@
 """用合成的识别事件检查悬浮窗和最终文本的边界。"""
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -9,7 +10,8 @@ from unittest.mock import Mock, patch
 SPEC = importlib.util.spec_from_file_location(
     'voice_stream', Path(__file__).resolve().parents[1] / 'scripts/voice_stream.py')
 voice = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(voice)
+with patch.object(sys, 'path', [str(Path(SPEC.origin).parent), *sys.path]):
+    SPEC.loader.exec_module(voice)
 
 
 class VoiceOverlayTests(unittest.TestCase):

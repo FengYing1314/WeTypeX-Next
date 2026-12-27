@@ -366,10 +366,14 @@ def main():
     if args.check_only:
         print(json.dumps(check_only(), ensure_ascii=False))
         return 0
-    config_home = pathlib.Path(
-        os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")
-    )
-    config = read_json(config_home / "fcitx5/wetypex.json")
+    sys.path.insert(0, "@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex")
+    import preferences
+    try:
+        config = preferences.read_preferences()
+    except (OSError, ValueError):
+        if not args.force:
+            return 0
+        config = {}
     if not config.get("auto_update", True) and not args.force:
         return 0
 

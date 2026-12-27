@@ -8,6 +8,14 @@
 namespace wetype_config {
 using namespace fcitx;
 
+// 只有精简构建需要 SDK 的隐藏选项，完整构建继续兼容旧版 Fcitx。
+#if WETYPE_ENABLE_VOICE && WETYPE_ENABLE_AI && WETYPE_ENABLE_THEME
+template <bool, typename T> using FeatureOption = T;
+#else
+template <bool enabled, typename T>
+using FeatureOption = ConditionalHidden<!enabled, T>;
+#endif
+
 enum class InputMode { Pinyin, DoublePinyin, Wubi };
 FCITX_CONFIG_ENUM_NAME(InputMode, "拼音输入", "双拼输入", "五笔输入")
 enum class DoublePinyinScheme {
@@ -139,7 +147,7 @@ FCITX_CONFIGURATION(PhraseClipboardConfig,
 
 FCITX_CONFIGURATION(
     AppearanceConfig,
-    Option<int, IntConstrain> candidateSize{this, "CandidateSize", "候选字大小",
+    FeatureOption<WETYPE_ENABLE_THEME, Option<int, IntConstrain>> candidateSize{this, "CandidateSize", "候选字大小",
                                             13, IntConstrain(10, 18)};
     Option<int, IntConstrain> pageSize{this, "PageSize", "每页候选数", 5,
                                        IntConstrain(3, 9)};
@@ -154,7 +162,7 @@ FCITX_CONFIGURATION(
     Option<CandidateLabelStyle> labelStyle{this, "CandidateLabelStyle",
                                            "候选序号样式",
                                            CandidateLabelStyle::WeType};
-    Option<ThemeMode> theme{this, "Theme", "主题模式", ThemeMode::System};)
+    FeatureOption<WETYPE_ENABLE_THEME, Option<ThemeMode>> theme{this, "Theme", "主题模式", ThemeMode::System};)
 
 FCITX_CONFIGURATION(
     ShortcutConfig, Option<bool> shiftSwitch{this, "ShiftSwitch",
@@ -167,8 +175,9 @@ FCITX_CONFIGURATION(
         {Key("Shift_L")},
         KeyListConstrain({KeyConstrainFlag::AllowModifierLess,
                           KeyConstrainFlag::AllowModifierOnly})};
-    Option<bool> aiAssistant{this, "AiAssistant", "AI 助手（=）", true};
-    KeyListOption aiAssistantKeys{
+    FeatureOption<WETYPE_ENABLE_AI, Option<bool>> aiAssistant{
+        this, "AiAssistant", "AI 助手（=）", true};
+    FeatureOption<WETYPE_ENABLE_AI, KeyListOption> aiAssistantKeys{
         this,
         "AiAssistantKeys",
         "AI 助手按键",
@@ -254,7 +263,8 @@ FCITX_CONFIGURATION(UpdateConfig,
 
 FCITX_CONFIGURATION(
     WeTypeConfig, Option<InputConfig> input{this, "Input", "输入"};
-    Option<VoiceConfig> voice{this, "Voice", "语音输入"};
+    FeatureOption<WETYPE_ENABLE_VOICE, Option<VoiceConfig>> voice{
+        this, "Voice", "语音输入"};
     Option<PhraseClipboardConfig> phrases{this, "PhrasesClipboard",
                                           "常用语和剪贴板"};
     Option<AppearanceConfig> appearance{this, "Appearance", "外观"};

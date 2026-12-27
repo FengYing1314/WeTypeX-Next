@@ -22,7 +22,7 @@ import local_voice as original
 _catalog = Path(__file__).parent / 'optional-voice-models.json'
 if not _catalog.is_file():
     _catalog = Path(__file__).parent.parent / 'data/optional-voice-models.json'
-CATALOG = json.loads(_catalog.read_text())
+CATALOG = json.loads(_catalog.read_bytes())
 ROOT = original.DATA / 'voice/sherpa'
 CACHE = original.CACHE / 'sherpa'
 ARCH = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(platform.machine().lower(), platform.machine().lower())

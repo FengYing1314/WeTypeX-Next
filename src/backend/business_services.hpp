@@ -402,6 +402,11 @@ static bool save_business_identity(const char *path,
 
 #include "native_voice.hpp"
 static void business_service() {
+  if (!WETYPE_ENABLE_VOICE &&
+      (getenv("WETYPE_VOICE_STREAM") || getenv("WETYPE_VOICE_FILE"))) {
+    fputs("Voice input is disabled in this build.\n", stderr);
+    _exit(78);
+  }
   const char *identity_path = getenv("WETYPE_IDENTITY_FILE");
   BusinessIdentity identity = load_business_identity(identity_path);
   if (identity.model.empty()) {

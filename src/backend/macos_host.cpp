@@ -3692,6 +3692,19 @@ int main(int argc, char **argv) {
   }
   if (!strcmp(argv[2], "cpu-check"))
     return original_cpu_supported(!strcmp(argv[1], "voice")) ? 0 : 78;
+  // Reject disabled entry points before loading the original core.
+  const bool business = !strcmp(argv[2], "business-service");
+  const char *disabled = nullptr;
+  if (!WETYPE_ENABLE_AI && !strcmp(argv[2], "llm-service"))
+    disabled = "AI";
+  else if (!WETYPE_ENABLE_VOICE &&
+           (!strcmp(argv[2], "voice-service") ||
+            (business && (getenv("WETYPE_VOICE_STREAM") || getenv("WETYPE_VOICE_FILE")))))
+    disabled = "voice input";
+  if (disabled) {
+    fprintf(stderr, "%s is disabled in this build.\n", disabled);
+    return 78;
+  }
   if (const char *workspace = getenv("WETYPE_WORKSPACE")) {
     std::error_code error;
     const auto path = std::filesystem::canonical(workspace, error);

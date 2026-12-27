@@ -22,13 +22,15 @@ import tempfile
 import time
 import uuid
 
+import preferences
+
 DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
 STATE = Path(os.environ.get('WETYPE_STATE_DIR', DATA / 'fcitx5-wetypex/state'))
 VOICE = STATE / 'voice'
 ACCOUNT = Path(os.environ.get('WETYPE_ACCOUNT_STATE_DIR', DATA / 'fcitx5-wetypex/account'))
 RUNTIME = Path(os.environ.get('WETYPE_RUNTIME_DIR', DATA / 'fcitx5-wetypex/runtime'))
 SUPPORT = Path(os.environ.get('WETYPE_SUPPORT_DIR', '/usr/lib/fcitx5-wetypex'))
-CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'fcitx5/wetypex.json'
+CONFIG = preferences.config_path()
 ADDRESS = '\0wetypex-voice-{}-{}'.format(os.getuid(), hashlib.sha256(str(STATE.resolve()).encode()).hexdigest()[:20])
 LIMIT = 131072
 
@@ -39,7 +41,7 @@ def code_revision():
         return configured
     # Source-tree CLI usage has no generated wrapper.
     root = Path(__file__).resolve().parent.parent
-    files = [root / name for name in ('scripts/voice_stream.py', 'scripts/local_voice.py', 'scripts/optional_voice.py', 'data/local-voice-model.json', 'data/optional-voice-models.json', 'src/sherpavoice/main.cpp', 'src/sherpavoice/c-api.h')]
+    files = [root / name for name in ('scripts/preferences.py', 'scripts/voice_stream.py', 'scripts/local_voice.py', 'scripts/optional_voice.py', 'data/local-voice-model.json', 'data/optional-voice-models.json', 'src/sherpavoice/main.cpp', 'src/sherpavoice/c-api.h')]
     files += sorted((root / 'src/localvoice').glob('*.rs'))
     if not all(path.is_file() for path in files):
         files = [Path(__file__).resolve()]
@@ -52,7 +54,7 @@ REVISION = code_revision()
 
 def read_json(path):
     try:
-        value = json.loads(path.read_text())
+        value = json.loads(path.read_bytes())
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -60,7 +62,7 @@ def read_json(path):
 
 def atomic_json(path, value):
     temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False) + '\n')
+    temporary.write_text(json.dumps(value, ensure_ascii=False) + '\n', encoding='utf-8')
     temporary.chmod(0o600)
     temporary.replace(path)
 
@@ -527,7 +529,7 @@ class Job:
         detached = request['op'] == 'start' and not self.session
         self.pid = 0 if detached else int(request.get('pid', 0))
         self.request = request
-        self.config = read_json(CONFIG)
+        self.config = preferences.read_preferences(CONFIG)
         self.provider = self.config.get('voice_provider', 'original')
         if request.get('provider') == 'local':
             self.provider = 'local'
@@ -1097,7 +1099,7 @@ def serve():
     def terminate(_signum, _frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
-    if read_json(CONFIG).get('voice_provider') != 'local' and (DATA/'fcitx5-wetypex/runtime-transaction.json').exists():
+    if preferences.read_preferences(CONFIG).get('voice_provider') != 'local' and (DATA/'fcitx5-wetypex/runtime-transaction.json').exists():
         setup=Path(__file__).with_name('setup_runtime.py')
         subprocess.run([sys.executable,str(setup),'--activate-pending'],
                        stdout=subprocess.DEVNULL,check=True,timeout=120)

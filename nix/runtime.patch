@@ -136,7 +136,7 @@ diff --git a/scripts/fcitx5-wetypex-backend.sh.in b/scripts/fcitx5-wetypex-backe
 index d563c57b..5d2817f4 100644
 --- a/scripts/fcitx5-wetypex-backend.sh.in
 +++ b/scripts/fcitx5-wetypex-backend.sh.in
-@@ -1,14 +1,17 @@
+@@ -1,3 +1,6 @@
 -#!/bin/sh
 +#!@NIX_BASH@
 +export PATH="@NIX_RUNTIME_PATH@${PATH:+:$PATH}"
@@ -144,46 +144,14 @@ index d563c57b..5d2817f4 100644
 +export SSL_CERT_FILE="${SSL_CERT_FILE:-@NIX_CA_BUNDLE@}"
  set -eu
  umask 077
- runtime="${WETYPE_RUNTIME_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5-wetypex/runtime}"
+@@ -5,5 +8,5 @@
  state="${WETYPE_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5-wetypex/state}"
  account="${WETYPE_ACCOUNT_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5-wetypex/account}"
- config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 -support="${WETYPE_SUPPORT_DIR:-@WETYPE_SUPPORT_DIR@}"
 +support="${WETYPE_SUPPORT_DIR:-@NIX_OUT@/lib/fcitx5-wetypex}"
  runtime_data="${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5-wetypex"
  if [ -f "$runtime_data/runtime-pending.json" ] || [ -f "$runtime_data/runtime-transaction.json" ]; then
-   "@CMAKE_INSTALL_FULL_BINDIR@/fcitx5-wetypex-setup" --activate-pending >/dev/null || true
- fi
- . "@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex/runtime-lease.sh"
- test -f "$runtime/manifest.txt" || { echo 'Run fcitx5-wetypex-setup first.' >&2; exit 78; }
-@@ -23,34 +26,34 @@ if [ "${WETYPE_DEBUG:-0}" != 1 ]; then exec 2>/dev/null; fi
- 
- standalone=0
- if [ -f "$config_home/fcitx5/wetypex.json" ]; then
--  standalone="$(python3 -c 'import json,sys; print(1 if json.load(open(sys.argv[1])).get("standalone",False) else 0)' "$config_home/fcitx5/wetypex.json" 2>/dev/null || printf 0)"
-+  standalone="$(@NIX_PYTHON@ -c 'import json,sys; print(1 if json.load(open(sys.argv[1])).get("standalone",False) else 0)' "$config_home/fcitx5/wetypex.json" 2>/dev/null || printf 0)"
- fi
- 
- # The original desktop enables cloud candidates only when networking is
- # available.  Pairing initializes this per-user anonymous device identity.
- if [ "$standalone" = 0 ] && [ -f "$account/identity.json" ]; then
--  uin="$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("uin", ""))' "$account/identity.json" 2>/dev/null || true)"
--  device_code="$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("device_code", ""))' "$account/identity.json" 2>/dev/null || true)"
-+  uin="$(@NIX_PYTHON@ -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("uin", ""))' "$account/identity.json" 2>/dev/null || true)"
-+  device_code="$(@NIX_PYTHON@ -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("device_code", ""))' "$account/identity.json" 2>/dev/null || true)"
-   model="$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)"
-   group_id=0
-   group_functions=0
-   hotword_version=0
-   if [ -f "$state/sync-state.json" ]; then
--    group_id="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("group_id",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
--    group_functions="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("func_switch",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
--    hotword_version="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("hotword_version",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
-+    group_id="$(@NIX_PYTHON@ -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("group_id",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
-+    group_functions="$(@NIX_PYTHON@ -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("func_switch",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
-+    hotword_version="$(@NIX_PYTHON@ -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("hotword_version",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
-   fi
-   test -n "$model" || model=LINUX
+@@ -39,12 +42,12 @@
    if [ -n "$uin" ] && [ -n "$device_code" ]; then
      env -i PATH="${PATH:-/usr/bin:/bin}" "${WETYPE_SANDBOX:-@WETYPE_SANDBOX@}" --unshare-pid --die-with-parent \
 -      --ro-bind /usr /usr --symlink usr/lib /lib --ro-bind-try /lib64 /lib64 --symlink usr/bin /bin \
@@ -200,9 +168,7 @@ index d563c57b..5d2817f4 100644
 +      --setenv SSL_CERT_FILE @NIX_CA_BUNDLE@ --setenv CURL_CA_BUNDLE @NIX_CA_BUNDLE@ \
        --setenv TZ "${TZ:-/etc/localtime}" --setenv WETYPE_SUPPORT_DIR /support --setenv WETYPE_ENGINE_PROVIDER "${WETYPE_ENGINE_PROVIDER:-auto}" \
        --setenv WETYPE_NETWORK_LIVE 1 --setenv WETYPE_CORE_UIN "$uin" \
-       --setenv WETYPE_CORE_DEVICE_CODE "$device_code" --setenv WETYPE_DEVICE_MODEL "$model" \
-@@ -64,10 +67,11 @@ fi
- # Offline and standalone sessions retain a private network namespace.
+@@ -60,9 +63,10 @@
  # Clear the launch environment before bwrap: Focal's 0.4 lacks --clearenv.
  env -i PATH="${PATH:-/usr/bin:/bin}" "${WETYPE_SANDBOX:-@WETYPE_SANDBOX@}" --unshare-net --unshare-pid --die-with-parent \
 -  --ro-bind /usr /usr --symlink usr/lib /lib --ro-bind-try /lib64 /lib64 --symlink usr/bin /bin \
@@ -377,15 +343,8 @@ index 78db7df6..fcfee46c 100644
 diff --git a/scripts/voice_stream.py b/scripts/voice_stream.py
 --- a/scripts/voice_stream.py
 +++ b/scripts/voice_stream.py
-@@ -1,4 +1,4 @@
--#!/usr/bin/env python3
-+#!@NIX_PYTHON@
- """PipeWire/PulseAudio capture and session control for the original native voice engine."""
- import argparse
- import array
-@@ -22,12 +22,16 @@
- import time
- import uuid
+@@ -25,4 +25,8 @@
+ import preferences
  
 +os.environ["PATH"] = "@NIX_RUNTIME_PATH@" + os.pathsep + os.environ.get("PATH", "")
 +os.environ.setdefault("TZDIR", "@NIX_TZDIR@")
@@ -393,16 +352,14 @@ diff --git a/scripts/voice_stream.py b/scripts/voice_stream.py
 +
  DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
  STATE = Path(os.environ.get('WETYPE_STATE_DIR', DATA / 'fcitx5-wetypex/state'))
- VOICE = STATE / 'voice'
+@@ -30,5 +34,5 @@
  ACCOUNT = Path(os.environ.get('WETYPE_ACCOUNT_STATE_DIR', DATA / 'fcitx5-wetypex/account'))
  RUNTIME = Path(os.environ.get('WETYPE_RUNTIME_DIR', DATA / 'fcitx5-wetypex/runtime'))
 -SUPPORT = Path(os.environ.get('WETYPE_SUPPORT_DIR', '/usr/lib/fcitx5-wetypex'))
 +SUPPORT = Path(os.environ.get('WETYPE_SUPPORT_DIR', '@NIX_OUT@/lib/fcitx5-wetypex'))
- CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'fcitx5/wetypex.json'
+ CONFIG = preferences.config_path()
  ADDRESS = '\0wetypex-voice-{}-{}'.format(os.getuid(), hashlib.sha256(str(STATE.resolve()).encode()).hexdigest()[:20])
- LIMIT = 131072
-@@ -313,16 +317,16 @@
-         if not wrapper:
+@@ -364,14 +368,14 @@
              raise RuntimeError('请先安装 Bubblewrap')
          command = [wrapper, '--unshare-pid',
 -                   '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
@@ -423,7 +380,6 @@ diff --git a/scripts/voice_stream.py b/scripts/voice_stream.py
 +                    '--setenv', 'SSL_CERT_FILE', '@NIX_CA_BUNDLE@',
                      '--setenv', 'WETYPE_SUPPORT_DIR', '/support',
                   '--setenv', 'WETYPE_ENGINE_PROVIDER', os.environ.get('WETYPE_ENGINE_PROVIDER', 'auto'),
-                     '--setenv', 'WETYPE_WORK_DIR', '/work/business',
 diff --git a/scripts/wechat_emoticons.py b/scripts/wechat_emoticons.py
 index 1c432d13..f2f15c12 100644
 --- a/scripts/wechat_emoticons.py

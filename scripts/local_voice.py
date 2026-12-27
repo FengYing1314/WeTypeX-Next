@@ -14,13 +14,15 @@ import urllib.request
 import uuid
 import zipfile
 
+import preferences
+
 DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'fcitx5-wetypex'
 ROOT = DATA / 'voice/local'
 CACHE = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'fcitx5-wetypex/local-voice'
 _profile = Path(__file__).parent / 'local-voice-model.json'
 if not _profile.is_file():
     _profile = Path(__file__).parent.parent / 'data/local-voice-model.json'
-PROFILE = json.loads(_profile.read_text())
+PROFILE = json.loads(_profile.read_bytes())
 SUPPORT = Path(os.environ.get('WETYPE_SUPPORT_DIR', '/usr/lib/fcitx5-wetypex'))
 
 
@@ -205,12 +207,7 @@ def remove():
 
 
 def selected_model():
-    config = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'fcitx5/wetypex.json'
-    try:
-        value = json.loads(config.read_text())
-        return value.get('local_voice_model', 'wetype') if isinstance(value, dict) else 'wetype'
-    except (OSError, ValueError):
-        return 'wetype'
+    return preferences.read_preferences().get('local_voice_model', 'wetype')
 
 
 def model_info():

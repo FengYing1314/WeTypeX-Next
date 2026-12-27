@@ -121,11 +121,7 @@ stdenv.mkDerivation {
       ]);
   };
 
-  patches = [
-    ./runtime.patch
-    ./feature-options.patch
-  ]
-  ++ lib.optional (!enableWeTypeTheme) ./preserve-desktop-theme.patch;
+  patches = [ ./runtime.patch ];
   patchFlags = [ "-p1" "--fuzz=0" ];
 
   nativeBuildInputs = [
@@ -156,6 +152,8 @@ stdenv.mkDerivation {
   ++ lib.optional enableLayerShell kdePackages.layer-shell-qt;
 
   postPatch = ''
+    substituteInPlace scripts/fcitx5-wetypex-init-settings.sh.in \
+      --replace-fail 'exec python3' 'exec ${python}/bin/python3'
     substituteInPlace scripts/fcitx5-wetypex-update.sh.in \
       --replace-fail 'PACKAGE_UPDATES = True' 'PACKAGE_UPDATES = False'
     while IFS= read -r -d "" file; do
@@ -168,8 +166,6 @@ stdenv.mkDerivation {
         --replace-quiet '@NIX_TZDIR@' '${tzdata}/share/zoneinfo' \
         --replace-quiet '@NIX_LIBCXX@' '${lib.getLib llvmPackages.libcxx}/lib/libc++.so.1' \
         --replace-quiet '@NIX_LIBCXXABI@' '${lib.getLib llvmPackages.libcxx}/lib/libc++abi.so.1' \
-        --replace-quiet '@NIX_DEFAULT_SETTINGS@' '${defaultSettingsFile}' \
-        --replace-quiet '@NIX_VOICE_ENABLED@' '${if enableVoice then "1" else "0"}' \
         --replace-quiet '@NIX_OUT@' "$out"
     done < <(grep -rlZ '@NIX_' scripts src tools)
     patchShebangs scripts tools
@@ -192,6 +188,7 @@ stdenv.mkDerivation {
     "-DWETYPE_LAYER_SHELL=${if enableLayerShell then "ON" else "OFF"}"
     "-DWETYPE_ENABLE_AI=${lib.boolToString enableAI}"
     "-DWETYPE_ENABLE_VOICE=${lib.boolToString enableVoice}"
+    "-DWETYPE_ENABLE_THEME=${lib.boolToString enableWeTypeTheme}"
     "-DWETYPE_DEFAULT_SETTINGS_FILE=${defaultSettingsFile}"
     "-DWETYPE_BUNDLED_CURL=OFF"
     "-DWETYPE_CLANGXX=${llvmPackages.libcxxStdenv.cc}/bin/clang++"
@@ -219,10 +216,6 @@ stdenv.mkDerivation {
     runHook postCheck
   '';
 
-  postInstall = ''
-    install -Dm444 ${defaultSettingsFile} "$out/share/fcitx5-wetypex/default-settings.json"
-  '';
-
   nativeInstallCheckInputs = [ desktop-file-utils ];
   doInstallCheck = true;
   installCheckPhase = ''
@@ -232,6 +225,10 @@ stdenv.mkDerivation {
     test -f "$out/share/fcitx5/inputmethod/wetypex.conf"
     desktop-file-validate "$out/share/applications/fcitx5-wetypex-settings.desktop"
     "$out/bin/fcitx5-wetypex-setup" --help >/dev/null
+    mkdir -m555 "$TMPDIR/readonly"
+    XDG_CONFIG_HOME="$TMPDIR/readonly" XDG_DATA_HOME="$TMPDIR/status-data" \
+      "$out/bin/fcitx5-wetypex-setup" --status >/dev/null
+    test ! -e "$TMPDIR/readonly/fcitx5/wetypex.json"
     # Load the transport without an account, graphical session, or network I/O.
     "$out/bin/fcitx5-wetypex-account" network-info > network-info.json
     ${python}/bin/python3 -c \

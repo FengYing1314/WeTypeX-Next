@@ -4,7 +4,6 @@ umask 077
 runtime="${WETYPE_RUNTIME_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5-wetypex/runtime}"
 state="${WETYPE_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5-wetypex/state}"
 account="${WETYPE_ACCOUNT_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5-wetypex/account}"
-config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 support="${WETYPE_SUPPORT_DIR:-@WETYPE_SUPPORT_DIR@}"
 runtime_data="${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5-wetypex"
 if [ -f "$runtime_data/runtime-pending.json" ] || [ -f "$runtime_data/runtime-transaction.json" ]; then
@@ -21,24 +20,20 @@ flock -w 5 -E 73 9
 rm -f "$state/user/persistent_data/user_dict_clean_up.bin"
 if [ "${WETYPE_DEBUG:-0}" != 1 ]; then exec 2>/dev/null; fi
 
-standalone=0
-if [ -f "$config_home/fcitx5/wetypex.json" ]; then
-  standalone="$(python3 -c 'import json,sys; print(1 if json.load(open(sys.argv[1])).get("standalone",False) else 0)' "$config_home/fcitx5/wetypex.json" 2>/dev/null || printf 0)"
-fi
-
 # The original desktop enables cloud candidates only when networking is
 # available.  Pairing initializes this per-user anonymous device identity.
-if [ "$standalone" = 0 ] && [ -f "$account/identity.json" ]; then
-  uin="$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("uin", ""))' "$account/identity.json" 2>/dev/null || true)"
-  device_code="$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(v.get("device_code", ""))' "$account/identity.json" 2>/dev/null || true)"
+if python3 "@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex/preferences.py" --initialize --online &&
+    [ -f "$account/identity.json" ]; then
+  uin="$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1], encoding="utf-8")); print(v.get("uin", ""))' "$account/identity.json" 2>/dev/null || true)"
+  device_code="$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1], encoding="utf-8")); print(v.get("device_code", ""))' "$account/identity.json" 2>/dev/null || true)"
   model="$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)"
   group_id=0
   group_functions=0
   hotword_version=0
   if [ -f "$state/sync-state.json" ]; then
-    group_id="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("group_id",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
-    group_functions="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("func_switch",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
-    hotword_version="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("hotword_version",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
+    group_id="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1], encoding="utf-8")).get("group_id",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
+    group_functions="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1], encoding="utf-8")).get("func_switch",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
+    hotword_version="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1], encoding="utf-8")).get("hotword_version",0)))' "$state/sync-state.json" 2>/dev/null || printf 0)"
   fi
   test -n "$model" || model=LINUX
   if [ -n "$uin" ] && [ -n "$device_code" ]; then
