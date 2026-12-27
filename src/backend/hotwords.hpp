@@ -1,10 +1,10 @@
 #pragma once
 
 #include "../common/json.hpp"
+#include "engine_symbols.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
-#include <map>
 #include <mutex>
 #include <tuple>
 #include <unistd.h>
@@ -85,14 +85,10 @@ class Hotwords {
   Set set_ = nullptr;
 
 public:
-  Hotwords(const std::map<std::string, uintptr_t> &symbols,
-           DictionaryReady &dictionary)
-      : dictionary_(dictionary) {
-    if (auto it = symbols.find("_wxime_get_user_hot_word"); it != symbols.end())
-      list_ = reinterpret_cast<List>(it->second);
-    if (auto it = symbols.find("_wxime_set_user_hot_word"); it != symbols.end())
-      set_ = reinterpret_cast<Set>(it->second);
-  }
+  Hotwords(const EngineSymbols &symbols, DictionaryReady &dictionary)
+      : dictionary_(dictionary),
+        list_(optionalSymbol<List>(symbols, "_wxime_get_user_hot_word")),
+        set_(optionalSymbol<Set>(symbols, "_wxime_set_user_hot_word")) {}
 
   void handle(json_object *request, json_object *response, bool management) {
     const bool editing = wire::str(request, "op") == "hotword_set";

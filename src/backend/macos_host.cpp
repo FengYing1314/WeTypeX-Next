@@ -2,6 +2,7 @@
 // Unknown dependencies abort; they never silently return success.
 #define _GNU_SOURCE 1
 #include "../common/json.hpp"
+#include "business_services.hpp"
 #include "hotwords.hpp"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -62,7 +63,7 @@
 #include <sys/auxv.h>
 #endif
 
-static std::map<std::string, uintptr_t> syms;
+static wetype::host::EngineSymbols syms;
 static std::vector<std::pair<uintptr_t, std::string>> address_names;
 static std::vector<std::pair<uintptr_t, uintptr_t>> mapped_image_ranges;
 struct DarwinTLSImage {
@@ -3399,7 +3400,6 @@ static void engine_log(int level, const char *s) {
   if (!service_mode || getenv("WETYPE_HOST_DEBUG"))
     fprintf(stderr, "IME[%d] %s\n", level, s ? s : "(null)");
 }
-#include "business_services.hpp"
 // The pinned C ABI has a 24-byte entry: an optional FD descriptor, path,
 // type and version. It has no uniqueID field. Only one table for each type
 // can be registered; the three Wubi tables all use type 524291.
@@ -4202,7 +4202,7 @@ int main(int argc, char **argv) {
   if (mode == "voice-service")
     setenv("WETYPE_VOICE_STREAM", "1", 1);
   if (mode == "business-service" || mode == "voice-service")
-    business_service();
+    wetype::host::businessService(syms, workspace_root, upstream_app_version);
   // Version-pinned wxime initialization ABI.
   alignas(16) unsigned char config[1024]{};
   const char *work = getenv("WETYPE_WORK_DIR");
@@ -4253,12 +4253,12 @@ int main(int argc, char **argv) {
     if (question.empty() || question.size() > 131072 ||
         question.find('\0') != std::string::npos || !wire::validUtf8(question))
       return 64;
-    network_login_service(false);
+    wetype::host::login(syms, true);
     run_llm_service(question.c_str());
     _exit(0);
   }
   if (mode == "serve" && getenv("WETYPE_NETWORK_LIVE"))
-    network_login_service(false, false, false);
+    wetype::host::login(syms, false);
   std::ifstream dictfile(dir + "/dicts.txt");
   while (std::getline(dictfile, line)) {
     std::istringstream s(line);
