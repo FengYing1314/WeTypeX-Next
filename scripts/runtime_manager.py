@@ -1,6 +1,5 @@
 """Verified runtime generations, legacy migration and reversible activation."""
 import contextlib
-import ctypes
 import errno
 import fcntl
 import hashlib
@@ -21,8 +20,11 @@ import zipfile
 from xml.parsers.expat import ExpatError
 
 from runtime_catalog import download_runtime_archive
+from runtime_files import (exchange, install_theme_file, point, relative_target,
+                           restore_asset_link, sync_directory, sync_tree)
 
 FONT_ASSET = 'fonts/fcitx5-wetypex-wechat.ttf'
+FONT_FALLBACK = 'fcitx5-wetypex/' + FONT_ASSET
 ASSETS = ('fcitx5-wetypex/ui', 'fcitx5-wetypex/voice/vad',
           'fcitx5/themes/wetypex-light', 'fcitx5/themes/wetypex-dark',
           FONT_ASSET)
@@ -85,27 +87,6 @@ def load_catalog():
     if catalog.get('schema') != 1:
         raise ValueError('unsupported runtime compatibility catalog')
     return catalog
-
-
-def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def sync_tree(path):
-    for directory, _children, files in os.walk(path, followlinks=False):
-        for name in files:
-            file=Path(directory)/name
-            if file.is_symlink() or not file.is_file():
-                continue
-            fd=os.open(file,os.O_RDONLY|os.O_CLOEXEC)
-            try:os.fsync(fd)
-            finally:os.close(fd)
-    for directory, _children, _files in os.walk(path,topdown=False,followlinks=False):
-        sync_directory(directory)
 
 
 def atomic_json(path, value):
@@ -178,51 +159,6 @@ def lock(path, exclusive=True, blocking=True):
         yield fd
     finally:
         os.close(fd)
-
-
-def exchange(left, right):
-    """Linux permits exchanging a nonempty legacy directory with a symlink."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    rename = getattr(libc, 'renameat2', None)
-    if rename is None:
-        raise OSError(errno.ENOSYS, 'atomic directory exchange is unavailable')
-    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
-                       ctypes.c_char_p, ctypes.c_uint)
-    if rename(-100, os.fsencode(left), -100, os.fsencode(right), 2):
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error))
-    sync_directory(Path(left).parent)
-
-
-def point(path, target, legacy_backup=None):
-    path, target = Path(path), Path(target)
-    temporary = path.with_name('.' + path.name + '-' + uuid.uuid4().hex)
-    # 内核从真实父目录解释相对链接。目标里的 runtime 必须随以后切换而变化。
-    temporary.symlink_to(os.path.relpath(target, path.parent.resolve(strict=True)))
-    try:
-        if path.exists() and not path.is_symlink():
-            if legacy_backup is None:
-                raise ValueError('legacy directory needs a preserved destination')
-            try:
-                exchange(path, temporary)
-                os.replace(temporary, legacy_backup)
-            except OSError as error:
-                if error.errno not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
-                    raise
-                # Consumers hold the shared runtime lease. Under the exclusive
-                # lease, a journaled two-rename transition also supports older
-                # kernels/filesystems without RENAME_EXCHANGE. The previous
-                # generation and data snapshot already exist durably.
-                os.rename(path, legacy_backup)
-                sync_directory(path.parent)
-                sync_directory(legacy_backup.parent)
-                os.replace(temporary, path)
-        else:
-            os.replace(temporary, path)
-        sync_directory(path.parent)
-    finally:
-        if temporary.is_symlink():
-            temporary.unlink()
 
 
 def same_data_format(first, second):
@@ -949,6 +885,13 @@ class RuntimeManager:
             if self.target.resolve() == (self.store / generation_name(transaction['new'])).resolve():
                 self.target.unlink()
                 sync_directory(self.target.parent)
+        for row in reversed(transaction.get('asset_links', [])):
+            relative, backup = row['relative'], row['backup']
+            if relative not in (*ASSETS, FONT_FALLBACK) or not re.fullmatch('asset-[0-9a-f]{32}', backup):
+                raise ValueError('invalid recovery asset path')
+            source = FONT_ASSET if relative == FONT_FALLBACK else relative
+            restore_asset_link(self.data / relative, self.target / 'assets' / source,
+                               self.store / backup, row.get('previous'))
         for row in reversed(transaction.get('data_exchanges', [])):
             a, b = Path(row['active']), Path(row['temporary'])
             if a not in self.roots.values() or b.parent != a.parent or \
@@ -1026,20 +969,30 @@ class RuntimeManager:
                     atomic_json(self.pending, pending)
                 raise
 
-    def register_font(self, source):
+    def _link_asset(self, current, source, transaction):
+        if current.is_symlink() and os.readlink(current) == relative_target(current, source):
+            return False
+        backup = self.store / ('asset-' + uuid.uuid4().hex)
+        if transaction is not None:
+            transaction.setdefault('asset_links', []).append(dict(
+                relative=str(current.relative_to(self.data)), backup=backup.name,
+                previous=os.readlink(current) if current.is_symlink() else None))
+            atomic_json(self.journal, transaction)
+        point(current, source, backup)
+        return True
+
+    def register_font(self, source, transaction=None):
         # Declarative desktops may link the XDG fonts directory into a
         # read-only store. Register our own data directory without changing it.
-        destinations = [self.data / FONT_ASSET,
-                        self.root / 'fonts' / Path(FONT_ASSET).name]
+        destinations = [self.data / FONT_ASSET, self.data / FONT_FALLBACK]
         errors = []
         for index, current in enumerate(destinations):
             try:
                 if index:
                     self.fontconfig_fallback()
-                if current.is_symlink() and current.resolve() == source.resolve():
-                    return []
                 current.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                point(current, source, self.store / ('asset-' + uuid.uuid4().hex))
+                if not self._link_asset(current, source, transaction):
+                    return []
                 if not current.samefile(source):
                     raise OSError(errno.EIO, 'font registration did not reach the current runtime')
             except OSError as error:
@@ -1207,6 +1160,13 @@ class RuntimeManager:
                 continue
             current = self.data / relative
             try:
+                if relative.startswith('fcitx5/themes/') and (current.exists() or current.is_symlink()):
+                    # 已由用户或发行版管理的主题不改为运行时链接，仅向普通目录补缺。
+                    if not current.is_symlink() and current.is_dir():
+                        for resource in (target / 'assets' / relative).iterdir():
+                            if not resource.is_symlink() and resource.is_file():
+                                install_theme_file(current / resource.name, resource.read_bytes())
+                    continue
                 current.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 if not os.access(current.parent, os.W_OK | os.X_OK):
                     raise PermissionError(errno.EACCES, 'directory is not writable', str(current.parent))
@@ -1263,17 +1223,12 @@ class RuntimeManager:
         if rollback and not same_data:
             self._restore_snapshot(history, transaction, exchanged)
         for relative, current in assets:
-            source = self.target / 'assets' / relative
-            # Both generations contain assets before these links switch.
-            if current.is_symlink() and current.resolve() == source.resolve():
-                continue
-            backup = self.store / ('asset-' + uuid.uuid4().hex)
-            point(current, source, backup)
+            self._link_asset(current, self.target / 'assets' / relative, transaction)
         preserved = self.store / ('original-' + uuid.uuid4().hex)
         point(self.target, target, preserved)
         font = self.target / 'assets' / FONT_ASSET
         if font.is_file():
-            warnings.extend(self.register_font(font))
+            warnings.extend(self.register_font(font, transaction))
         atomic_json(self.history, dict(transaction=transaction['id'], current=desired, previous=old,
                     snapshot=snapshot_name, changed_at=int(time.time()), warnings=warnings))
         self.journal.unlink()

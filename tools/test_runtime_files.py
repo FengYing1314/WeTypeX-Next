@@ -16,6 +16,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     import setup_runtime
+    import runtime_files
     import runtime_manager as runtime
     import wechat_emoticons
 
@@ -51,7 +52,7 @@ class FileTests(unittest.TestCase):
 
         share = self.data.parent / 'support'
         share.mkdir()
-        for name in ('runtime_manager.py', 'runtime_catalog.py', 'wechat_emoticons.py'):
+        for name in ('runtime_manager.py', 'runtime_catalog.py', 'runtime_files.py', 'wechat_emoticons.py'):
             shutil.copy(SCRIPTS / name, share)
         picture = io.BytesIO()
         Image.new('RGBA', (8, 8), 'orange').save(picture, 'PNG')
@@ -97,6 +98,22 @@ class FileTests(unittest.TestCase):
         self.assertEqual((target / 'panel.svg').read_bytes(), b'panel')
         self.assertTrue((target / 'panel.svg').stat().st_mode & 0o200)
         self.assertFalse(list(external.iterdir()))
+
+    def test_legacy_exchange_fallback_survives_interrupted_second_rename(self):
+        old = self.data / 'old'
+        old.mkdir()
+        (old / 'content').write_bytes(b'legacy')
+        new = self.data / 'new'
+        new.mkdir()
+        backup = self.manager.store / 'asset'
+        with patch.object(runtime_files, 'exchange', side_effect=OSError(errno.ENOSYS, 'renameat2')), \
+                patch.object(runtime_files, 'replace_link', side_effect=OSError(errno.ENOSPC, 'full')), \
+                self.assertRaises(OSError):
+            runtime.point(old, new, backup)
+        self.assertFalse(old.exists())
+        runtime_files.restore_asset_link(old, new, backup, None)
+        self.assertEqual((old / 'content').read_bytes(), b'legacy')
+        self.assertFalse(backup.exists())
 
     @patch('subprocess.run')
     def test_font_follows_runtime_in_redirected_parent(self, run):

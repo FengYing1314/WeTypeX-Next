@@ -18,23 +18,9 @@ import zipfile
 WORKER_STATUS = None
 WORKER_FD = None
 
-def install_theme_file(path, contents):
-    """只补缺失文件，保留自定义主题和用户管理的符号链接。"""
-    if path.parent.is_symlink() or path.is_symlink() or path.exists():
-        return
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # 不继承只读包目录/文件的权限，也不覆盖并发创建的同名文件。
-    with tempfile.NamedTemporaryFile(dir=path.parent) as output:
-        output.write(contents)
-        output.flush()
-        try:
-            os.link(output.name, path)
-        except FileExistsError:
-            pass
-
-
 def install_ui_resources(archive, data):
     """Install verified original UI assets in user data; WeTypeX keeps its own icon."""
+    from runtime_files import install_theme_file
     prefix='WeType.app/Contents/MacOS/WeTypeSettings.app/Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/assets/modules/'
     with zipfile.ZipFile(archive) as z:
         assets={}

@@ -139,6 +139,69 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(m.activate()['changed'])
         self.assertEqual(m.target.resolve(), m.store / self.old)
 
+    def test_first_activation_keeps_custom_themes_and_recovers_asset_paths(self):
+        m = self.manager
+        m.target.unlink()
+        m.history.unlink()
+        self.prepare(self.new)
+        directory = m.store / self.new / 'assets'
+        theme = 'fcitx5/themes/wetypex-light'
+        linked_theme = 'fcitx5/themes/wetypex-dark'
+        ui, vad = 'fcitx5-wetypex/ui', 'fcitx5-wetypex/voice/vad'
+        for name in (theme, linked_theme, ui, vad):
+            (directory / name).mkdir(parents=True)
+            (directory / name / 'next.svg').write_text('new')
+        (directory / theme / 'theme.conf').write_text('package')
+        (m.data / theme).mkdir(parents=True)
+        (m.data / theme / 'theme.conf').write_bytes(b'custom')
+        (m.data / linked_theme).symlink_to('../../../elsewhere')
+        (m.data / ui).mkdir(parents=True)
+        (m.data / ui / 'next.svg').write_bytes(b'old')
+        point = runtime.point
+
+        def before_core(path, *args, **kwargs):
+            if path == m.target:
+                raise Interrupted()
+            point(path, *args, **kwargs)
+
+        with patch.object(runtime, 'point', before_core), self.assertRaises(Interrupted):
+            m.activate()
+        self.assertTrue(m.journal.exists())
+        m.recover()
+        self.assertFalse(m.target.is_symlink())
+        self.assertFalse((m.data / ui).is_symlink())
+        self.assertEqual((m.data / ui / 'next.svg').read_bytes(), b'old')
+        self.assertFalse((m.data / vad).is_symlink())
+        self.assertTrue(m.activate()['changed'])
+        self.assertEqual((m.data / theme / 'theme.conf').read_bytes(), b'custom')
+        self.assertEqual((m.data / theme / 'next.svg').read_bytes(), b'new')
+        self.assertEqual(os.readlink(m.data / linked_theme), '../../../elsewhere')
+        self.assertEqual((m.data / ui / 'next.svg').read_bytes(), b'new')
+
+    def test_asset_recovery_restores_prior_link_without_replacing_later_edits(self):
+        m = self.manager
+        ui, vad = 'fcitx5-wetypex/ui', 'fcitx5-wetypex/voice/vad'
+        for name in (ui, vad):
+            (m.store / self.old / 'assets' / name).mkdir(parents=True)
+            (m.data / name).parent.mkdir(parents=True, exist_ok=True)
+            (m.data / name).symlink_to('../legacy')
+        m.request_rollback()
+        write = runtime.atomic_json
+
+        def before_history(path, value):
+            if path == m.history:
+                raise Interrupted()
+            write(path, value)
+
+        with patch.object(runtime, 'atomic_json', before_history), self.assertRaises(Interrupted):
+            m.activate()
+        (m.data / vad).unlink()
+        (m.data / vad).symlink_to('user-choice')
+        m.recover()
+        self.assertEqual(os.readlink(m.data / ui), '../legacy')
+        self.assertEqual(os.readlink(m.data / vad), 'user-choice')
+        self.assertEqual(m.target.resolve(), m.store / self.new)
+
     def test_snapshot_format_change_preserves_active_identity(self):
         m = self.manager
         m.profile('3.0.4.702')['data_compatibility'] = 'legacy'
