@@ -45,8 +45,9 @@ def launch():
         (root / "fonts").mkdir()
         (root / "fonts.conf").write_text("<fontconfig><dir>/test/fonts</dir><cachedir>/test/cache</cachedir></fontconfig>")
         (root / "config/fcitx5/profile").write_text(PROFILE)
-        (root / CONFIG.relative_to(ROOT)).write_text('{"auto_update":false,"smart_input":true}')
+        (root / CONFIG.relative_to(ROOT)).write_text('{"auto_update":false,"smart_input":true,"auto_space":true,"auto_space_digit":true}')
         (root / "isolated-state/sync-state.json").write_text('{"group_id":8,"func_switch":7}')
+        (root / "config/fcitx5/wetype-local.tsv").write_text("dizhang\t第5章\n", encoding="utf-8")
         shutil.copy(__file__, root / "client.py")
         for name in ["backend", "account", "voice", "ai", "vmode", "update", "dummy"]:
             helper = root / name
@@ -90,6 +91,12 @@ def helper(role, args):
                 sys.stdout.buffer.flush()
                 if b'"ready"' in line:
                     (ROOT / "ready").touch()
+    elif role == "vmode":
+        message = dict(session=int(args[0]), epoch=int(args[3]), token=args[4],
+                       action="commit", text="第5章")
+        path = STATE / "vmode-action.json"
+        path.with_suffix(".tmp").write_text(json.dumps(message))
+        path.with_suffix(".tmp").replace(path)
     elif role == "ai":
         data = sys.stdin.buffer.read()
         with (ROOT / "ai.log").open("a") as stream:
@@ -141,13 +148,17 @@ def client():
     ic = call("/org/freedesktop/portal/inputmethod", "org.fcitx.Fcitx.InputMethod1",
               "CreateInputContext", "(a(ss))", [("program", "regression"), ("display", "test")])[0]
     commits, candidates = [], []
+    cursor = 0
 
     def on_signal(bus, sender, path, iface, method, params, *unused):
+        nonlocal cursor
         args = params.unpack()
         if method == "CommitString":
             commits.append(args[0])
         elif method == "UpdateClientSideUI":
-            candidates[:] = [item[1] for item in args[4]]
+            candidates[:] = [text if label else text.removeprefix(str(i + 1))
+                             for i, (label, text) in enumerate(args[4])]
+            cursor = args[5]
 
     bus.signal_subscribe(name, interface, None, ic, None, 0, on_signal)
     def context(*args):
@@ -189,13 +200,57 @@ def client():
     context("SetSurroundingText", "(suu)", "", 0, 0)
     commits.clear()
     print("敏感与特殊输入框不提取，普通输入框只预览，通过")
-    for char in "shi":
-        key(char)
-    wait(lambda: len(candidates) >= 3)
-    key(" ")
-    wait(lambda: len(commits) == 1)
+
+    def compose(text):
+        for char in text:
+            key(char)
+
+    def commit(action, expected, release=False):
+        commits.clear()
+        if callable(action):
+            action()
+        else:
+            key(action)
+        if release:
+            HOLD.unlink()
+        wait(lambda: commits and not candidates)
+        assert commits == [expected], (commits, expected)
+
+    # 先记录本次学习状态下的选中项，再取消并以相同拼写重放快速输入。
+    escape, page_down, down, right = 0xff1b, 0xff56, 0xff54, 0xff53
+    for spelling, nav in (("shi", page_down), ("zhong", down), ("hao", right)):
+        compose(spelling)
+        wait(lambda: len(candidates) >= 3)
+        first = candidates[0]
+        key(nav)
+        wait(lambda: candidates and candidates[cursor] != first)
+        expected = candidates[cursor]
+        key(escape)
+        wait(lambda: not candidates)
+        HOLD.touch()
+        compose(spelling)
+        key(nav)
+        commit(" ", expected, release=True)
+    HOLD.touch()
+    compose("shi")
+    key(page_down)
+    key(escape)
+    HOLD.unlink()
+    compose("dizhang")
+    wait(lambda: "第5章" in candidates)
+    assert commits == [expected]
+    print("分页与方向键在快慢两种回复顺序下选中同一项，Esc 可取消，通过")
+    commit(str(candidates.index("第5章") + 1), "第5章")
+    compose("dizhang")
+    wait(lambda: "第5章" in candidates)
+    commit(lambda: context("SelectCandidate", "(i)", candidates.index("第5章")), "第5章")
+    key("v")
+    commit(" ", "第5章")
+    context("SetSurroundingText", "(suu)", "章", 1, 1)
+    commit("5", " 5")
+    context("SetSurroundingText", "(suu)", "", 0, 0)
     assert len(ai_events()) == 1
-    print("真实核心拼音输入，通过")
+    print("数字键、点击和 V 工具栏保留原文，后续普通输入继续加空格，通过")
 
 
 def run():

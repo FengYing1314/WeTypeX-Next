@@ -913,6 +913,12 @@ class WeType : public InputMethodEngineV2 {
     textBatch_->text += value;
     recordReplayCommit(ic, value);
   }
+  // 用户明确选中的文本逐字提交，恢复嵌套调用前的空格处理状态。
+  void commitVerbatim(InputContext *ic, const std::string &text) {
+    ScopedRestore<bool> restore(spacingBypass_);
+    spacingBypass_ = true;
+    commitText(ic, text);
+  }
   void flushTextBatch(InputContext *ic) {
     if (!textBatch_ || textBatch_->context.get() != ic ||
         textBatch_->text.empty())
@@ -2308,11 +2314,8 @@ class WeType : public InputMethodEngineV2 {
         voicePhase_.clear();
       if (phase == "error" || hadClientPreedit || hadVoicePanel)
         panel(ic, s);
-      if (phase == "final" && !text.empty()) {
-        spacingBypass_ = true;
-        ic->commitString(text);
-        spacingBypass_ = false;
-      }
+      if (phase == "final" && !text.empty())
+        commitVerbatim(ic, text);
     } else {
       const bool showVoicePanel = *config_.voice->showPanel;
       const bool showVoiceInline =
@@ -2444,9 +2447,7 @@ class WeType : public InputMethodEngineV2 {
       symbolVMenu(ic, int(index));
     } else if (!value.empty() && value.size() <= 65536) {
       cancelVMode(ic);
-      spacingBypass_ = true;
-      ic->commitString(value);
-      spacingBypass_ = false;
+      commitVerbatim(ic, value);
     }
   }
   void openVTool(InputContext *ic, std::string_view value) {
@@ -2701,7 +2702,7 @@ class WeType : public InputMethodEngineV2 {
       if (text.empty() || text.size() > 65536)
         return;
       cancelVMode(ic);
-      ic->commitString(text);
+      commitVerbatim(ic, text);
     }
   }
   void pollVModeWindow() {
@@ -4462,7 +4463,7 @@ public:
     s->cursor = 0;
     clearDisplayState(s);
     ic->inputPanel().setCandidateList(nullptr);
-    commitText(ic, text);
+    commitVerbatim(ic, text);
     panel(ic, s);
     return true;
   }
@@ -5368,6 +5369,13 @@ public:
     const bool nextCandidate =
         key.checkKeyList(instance_->globalConfig().defaultNextCandidate()) ||
         sym == FcitxKey_Down;
+    const Key navigationKey(sym, key.states());
+    const bool horizontalNavigation = !s->vMode &&
+        (navigationKey.check(FcitxKey_Left) || navigationKey.check(FcitxKey_Right));
+    // 普通列表与展开面板都必须使用本次拼写的候选，不能消费上一页或空列表。
+    if (composing && (pageUp || pageDown || previousCandidate || nextCandidate ||
+                      horizontalNavigation) && deferUntilCandidates(s, e))
+      return;
     const bool gridEligible = composing && canExpandCandidates(ic, s);
     const bool collapseGrid = (!commandModifiers && sym == FcitxKey_Escape) ||
                               (pageUp && s->candidatePage == 0);
@@ -5390,8 +5398,6 @@ public:
     if (gridEligible && list &&
         (s->candidateGrid || (pageDown && gridTotal > pageSize())) &&
         (nextRow || previousRow || horizontalGridMovement)) {
-      if (deferUntilCandidates(s, e))
-        return;
       s->candidateGrid = true;
       const int loaded = candidateDisplayCount(s);
       if (nextRow || previousRow) {
@@ -5419,11 +5425,6 @@ public:
       return;
     }
 
-    const Key navigationKey(sym, key.states());
-    const bool horizontalNavigation = !s->vMode &&
-        (navigationKey.check(FcitxKey_Left) || navigationKey.check(FcitxKey_Right));
-    if (composing && horizontalNavigation && deferUntilCandidates(s, e))
-      return;
     // Match the original controller: at the first candidate Left edits the
     // spelling; Right edits until the caret reaches its end, then selects.
     // Wubi navigates candidates directly because it has no pinyin caret.
