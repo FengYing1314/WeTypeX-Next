@@ -36,6 +36,7 @@ def launch():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, required=True, help="使用 /usr 安装前缀暂存的 usr 目录")
     parser.add_argument("--runtime", type=Path, required=True, help="已准备好的只读原版运行时")
+    parser.add_argument("--kimpanel", action="store_true", help="额外测试桌面多行候选，需要 Fcitx Kimpanel 模块")
     opts = parser.parse_args()
     prefix = opts.prefix.resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -75,7 +76,9 @@ def launch():
                    WETYPE_SYNCD_LAUNCHER="/test/dummy", WETYPE_ACCOUNT_TOOL="/test/account",
                    FONTCONFIG_FILE="/test/fonts.conf", QT_QPA_PLATFORM="offscreen")
         command += ["dbus-run-session", "--", "python3", "/test/client.py", "run"]
-        subprocess.run(command, env=env, check=True, timeout=160)
+        if opts.kimpanel:
+            command.append("--kimpanel")
+        subprocess.run(command, env=env, check=True, timeout=200)
 
 
 def helper(role, args):
@@ -112,7 +115,7 @@ def helper(role, args):
             print(json.dumps({"ok": not (ROOT / "reject").exists()}))
 
 
-def client():
+def client(kimpanel):
     from gi.repository import GLib, Gio
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     name = "org.fcitx.Fcitx5"
@@ -326,6 +329,25 @@ def client():
     commit(enter, "vdate")
     print("六种 V 日期和时间入口、时间快照、继续编辑、普通编码与计算器，通过")
 
+    # 未回复的翻页和空格不能在新焦点恢复后提交。
+    commits.clear()
+    HOLD.touch()
+    compose("shi")
+    key(page_down)
+    key(" ")
+    context("FocusOut")
+    # Fcitx 可在失焦时立即提交内嵌预编辑。此刻核心回复仍被冻结。
+    wait(lambda: True)
+    assert commits in ([], ["shi"]), commits
+    commits.clear()
+    context("FocusIn")
+    HOLD.unlink()
+    compose("dizhang")
+    wait(lambda: "第5章" in candidates)
+    assert not commits, commits
+    key(escape)
+    wait(lambda: not candidates)
+
     # 文件由外部工具修改，没有发送 ReloadAddonConfig。聚焦必须重建联网策略。
     ready = ROOT / "ready"
     wait(ready.exists, 55)
@@ -341,13 +363,95 @@ def client():
         commit(" ", candidates[0])
     print("丢失配置重载通知后重新聚焦，双向切换联网策略并可正常输入，通过")
 
+    if not kimpanel:
+        return
+    # 与真实 Fcitx Kimpanel 模块握手。仅模拟面板提供的行数与显示接口。
+    grid = "org.fcitx.WeTypeX.CandidateGrid"
+    xml = f"""<node><interface name="{grid}">
+        <method name="GetRows"><arg type="i" direction="out"/></method>
+        <method name="SupportsCandidateActions"><arg type="b" direction="out"/></method>
+        </interface><interface name="org.kde.impanel2">
+        <method name="SetLookupTable">
+        {''.join('<arg type="' + kind + '" direction="in"/>' for kind in ('as','as','as','b','b','i','i'))}
+        </method></interface></node>"""
+    table, rows = [], []
+
+    def panel(bus, sender, path, interface, method, params, invocation):
+        if method == "GetRows":
+            rows.append(3)
+            invocation.return_value(GLib.Variant("(i)", (3,)))
+        elif method == "SupportsCandidateActions":
+            invocation.return_value(GLib.Variant("(b)", (False,)))
+        else:
+            _, words, _, _, _, selected, _ = params.unpack()
+            table[:] = [words, selected]
+            invocation.return_value(None)
+
+    info = Gio.DBusNodeInfo.new_for_xml(xml)
+    for endpoint, proxy in zip(("/org/kde/impanel/candidate_grid", "/org/kde/impanel"), info.interfaces):
+        bus.register_object(endpoint, proxy, panel, None, None)
+    dbus = "org.freedesktop.DBus"
+    for service in ("org.kde.impanel", "org.kde.kimpanel", grid):
+        bus.call_sync(dbus, "/org/freedesktop/DBus", dbus, "RequestName",
+                      GLib.Variant("(su)", (service, 0)), None, 0, 2000, None)
+    wait(lambda: rows)
+    context("SetCapability", "(t)", base & ~(1 << 39))
+
+    def grid_start():
+        compose("shi")
+        wait(lambda: table and len(table[0]) == 5)
+        key(page_down)
+        wait(lambda: len(table[0]) == 15 and table[1] == 5)
+        key(right)
+        wait(lambda: table[1] == 6)
+
+    def selected_word():
+        words, index = table
+        return words[index] if 0 <= index < len(words) else ""
+
+    grid_start()
+    # 第 11 行第 2 项越过第一批的 50 个候选。先逐行等待，再阻塞补充请求。
+    for _ in range(9):
+        old = selected_word()
+        key(page_down)
+        wait(lambda: selected_word() and selected_word() != old)
+    assert table[1] == 11
+    expected = selected_word()
+    key(escape)
+    wait(lambda: len(table[0]) == 5)
+    key(escape)
+    wait(lambda: not table[0])
+    def delayed_page():
+        grid_start()
+        HOLD.touch()
+        for _ in range(9):
+            key(page_down)
+
+    delayed_page()
+    commits.clear()
+    key(" ")
+    key(escape)
+    HOLD.unlink()
+    wait(lambda: len(table[0]) == 5)
+    key(escape)
+    wait(lambda: not table[0])
+    delayed_page()
+    assert not commits, commits
+    commit(" ", expected, release=True)
+    wait(lambda: not table[0])
+    print("Kimpanel 三行候选跨批次保留列号，快速翻页后空格选择匹配，通过")
+
 
 def run():
     args = ["fcitx5", "-D", "-k", "--disable=all",
             "--enable=keyboard,dbus,dbusfrontend,wetypex"]
+    kimpanel = "--kimpanel" in sys.argv
+    if kimpanel:
+        args[-1] += ",kimpanel"
+        args.append("--ui=kimpanel")
     with subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as fcitx:
         try:
-            client()
+            client(kimpanel)
         finally:
             HOLD.unlink(missing_ok=True)
             fcitx.terminate()

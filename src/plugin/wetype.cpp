@@ -4,6 +4,7 @@
 #include "preferences.hpp"
 #include "child_process.hpp"
 #include "address_composition.hpp"
+#include "candidate_navigation.hpp"
 #include "english_dictionary.hpp"
 #include "../common/local_dictionary.hpp"
 #include "wechat_emoji.hpp"
@@ -363,12 +364,9 @@ struct State : InputContextProperty {
   uint64_t initialPanelDeadline = 0;
   uint64_t initialPanelInputSeq = 0;
   uint64_t cloudPollUntil = 0, lastCloudPoll = 0;
-  int candidatePage = 0, candidateCursor = 0;
-  bool candidateGrid = false;
-  int candidateGridStart = 0;
+  wetype::CandidateNavigation navigation;
   int candidateTotal = 0;
   uint64_t candidateFetch = 0;
-  int pendingCandidateRow = -1;
   wire::Json candidates, cloudFlags;
   wetype::LocalCandidates local;
   std::string preedit;
@@ -445,10 +443,9 @@ struct State : InputContextProperty {
   State(uint64_t n, InputContext &context) : id(n), ic(context.watch()) {}
 };
 static void clearDisplayState(State *state) {
-  state->candidateGrid = false;
+  state->navigation = {};
   state->candidateTotal = 0;
   state->candidateFetch = 0;
-  state->pendingCandidateRow = -1;
   state->candidates.reset();
   state->local = {};
   state->cloudFlags.reset();
@@ -1286,7 +1283,7 @@ class WeType : public InputMethodEngineV2 {
         auto *s = ic->propertyFor(&factory_);
         if (!s->active || ic->capabilityFlags().test(CapabilityFlag::Password))
           continue;
-        s->candidatePage = s->candidateCursor / pageSize();
+        s->navigation.page = s->navigation.cursor / pageSize();
         if (s->vMenu != VMenu::None)
           updateVMenu(ic, s);
         else
@@ -2352,7 +2349,7 @@ class WeType : public InputMethodEngineV2 {
     ++s->vMenuGeneration;
     s->vMenuTitle = std::move(title);
     s->vMenuEntries = std::move(entries);
-    s->candidatePage = s->candidateCursor = 0;
+    s->navigation.page = s->navigation.cursor = 0;
     updateVMenu(ic, s);
     panel(ic, s);
   }
@@ -2387,10 +2384,10 @@ class WeType : public InputMethodEngineV2 {
                               s->vMenu == VMenu::Main ? kVTools[i].second : nullptr);
     }
     if (list->totalSize()) {
-      s->candidateCursor = std::clamp(s->candidateCursor, 0, list->totalSize() - 1);
-      s->candidatePage = s->candidateCursor / pageSize();
-      list->setPage(s->candidatePage);
-      list->setGlobalCursorIndex(s->candidateCursor);
+      s->navigation.cursor = std::clamp(s->navigation.cursor, 0, list->totalSize() - 1);
+      s->navigation.page = s->navigation.cursor / pageSize();
+      list->setPage(s->navigation.page);
+      list->setGlobalCursorIndex(s->navigation.cursor);
     }
     ic->inputPanel().setCandidateList(std::move(list));
   }
@@ -3478,11 +3475,9 @@ class WeType : public InputMethodEngineV2 {
     // position; every actual engine operation starts again from the first
     // candidate, as on the native Windows/macOS clients.
     if (std::string_view(op) != "poll") {
-      s->candidatePage = s->candidateCursor = 0;
-      s->candidateGrid = false;
+      s->navigation = {};
       s->candidateTotal = 0;
       s->candidateFetch = 0;
-      s->pendingCandidateRow = -1;
     }
     if (std::string_view(op) != "select" && std::string_view(op) != "poll") {
       s->selectionPending = false;
@@ -3679,10 +3674,10 @@ class WeType : public InputMethodEngineV2 {
     auto *flags = wire::get(j.get(), "cloud");
     const auto loaded = candidateArraySize(s->candidates.get());
     const bool mayExpand = canExpandCandidates(ic, s);
+    const bool fetched = s->candidateFetch && seq >= s->candidateFetch &&
+                         s->revision == revision;
     if (seq >= s->candidateFetch)
       s->candidateFetch = 0;
-    if (!mayExpand || revision != s->revision)
-      s->pendingCandidateRow = -1;
     if (!offset && (!mayExpand || revision != s->revision || !s->candidates ||
                     candidateArraySize(incoming) >= loaded)) {
       s->candidates.reset(json_object_get(incoming));
@@ -3702,6 +3697,9 @@ class WeType : public InputMethodEngineV2 {
         wire::number(j.get(), "candidate_total",
                      int64_t(candidateArraySize(s->candidates.get()))),
         0, INT_MAX - int(std::size(kVTools)));
+    // 同一修订的扩展请求没有进展时，不让等待的按键反复请求同一页。
+    if (fetched && candidateArraySize(s->candidates.get()) <= loaded)
+      s->candidateTotal = int(candidateArraySize(s->candidates.get()));
     s->local.merge(localMatches(s), int(candidateArraySize(s->candidates.get())),
                    [&](int i) -> std::string_view {
       auto *candidate = json_object_array_get_idx(s->candidates.get(), i);
@@ -3709,20 +3707,8 @@ class WeType : public InputMethodEngineV2 {
         return {};
       return {json_object_get_string(candidate), size_t(json_object_get_string_len(candidate))};
     });
-    if (s->pendingCandidateRow >= 0) {
-      const int target = s->pendingCandidateRow * pageSize();
-      if (target < candidateDisplayCount(s)) {
-        s->candidateCursor = target;
-        s->candidatePage = s->pendingCandidateRow;
-        s->pendingCandidateRow = -1;
-      } else if (target >= candidateDisplayTotal(s)) {
-        s->pendingCandidateRow = -1;
-      }
-    }
     updateCandidates(ic, s);
     panel(ic, s);
-    if (s->pendingCandidateRow >= 0 && offset && candidateArraySize(incoming))
-      fetchMoreCandidates(ic, s);
     auto deferred = std::move(s->deferredKeys);
     s->deferredKeys.clear();
     replayDeferredKeys(ic, std::move(deferred));
@@ -3752,10 +3738,8 @@ class WeType : public InputMethodEngineV2 {
   int candidateDisplayCount(const State *s) const {
     const int loaded = s->local.displayCount(int(candidateArraySize(s->candidates.get()))) +
                        vToolCount(s);
-    // An incomplete row at a transport boundary will be completed by the
-    // next batch. A short final row is shown only at the actual end.
-    return loaded >= pageSize() && loaded < candidateDisplayTotal(s)
-               ? loaded - loaded % pageSize() : loaded;
+    return wetype::CandidateNavigation::visibleCount(
+        loaded, candidateDisplayTotal(s), pageSize());
   }
 
 #ifdef WETYPE_HAVE_KIMPANEL_DBUS
@@ -3767,10 +3751,8 @@ class WeType : public InputMethodEngineV2 {
           !ic->capabilityFlags().test(CapabilityFlag::Password) &&
           usesDesktopKimpanel(ic) && !s->preedit.empty() &&
           s->vMenu == VMenu::None) {
-        if (!canExpandCandidates(ic, s)) {
-          s->candidateGrid = false;
-          s->pendingCandidateRow = -1;
-        }
+        if (!canExpandCandidates(ic, s))
+          s->navigation.expanded = false;
         updateCandidates(ic, s);
         panel(ic, s);
       }
@@ -3786,22 +3768,12 @@ class WeType : public InputMethodEngineV2 {
     const int tools = vToolCount(s);
     auto list = newCandidateList(ic, tools > 0);
     const int toolsStart = std::min(2, nativeCount);
-    s->candidateGrid = s->candidateGrid && (nativeCount || tools) &&
+    s->navigation.expanded = s->navigation.expanded && (nativeCount || tools) &&
                        canExpandCandidates(ic, s);
-    const int loaded = s->candidateGrid ? candidateDisplayCount(s)
+    const int loaded = s->navigation.expanded ? candidateDisplayCount(s)
                                         : s->local.displayCount(std::min(50, nativeCount)) + tools;
-    if (s->candidateGrid) {
-      s->candidateCursor = std::clamp(s->candidateCursor, 0, std::max(0, loaded - 1));
-      s->candidatePage = s->candidateCursor / pageSize();
-    }
-    const int totalRows = loaded ? (loaded - 1) / pageSize() + 1 : 0;
-    const int firstRow = std::clamp(s->candidatePage - candidateGridRows_ + 1,
-                                    0, std::max(0, totalRows - candidateGridRows_));
-    s->candidateGridStart = s->candidateGrid ? firstRow * pageSize() : 0;
-    const int end = s->candidateGrid
-                        ? std::min(loaded, s->candidateGridStart + candidateGridRows_ * pageSize())
-                        : loaded;
-    list->setPageSize(s->candidateGrid ? candidateGridRows_ * pageSize() : pageSize());
+    const int end = s->navigation.layout(pageSize(), candidateGridRows_, loaded);
+    list->setPageSize(s->navigation.expanded ? candidateGridRows_ * pageSize() : pageSize());
     list->setCursorPositionAfterPaging(CursorPositionAfterPaging::ResetToFirst);
     const bool nativeLabels = *config_.appearance->labelStyle ==
                               wetype_config::CandidateLabelStyle::Fcitx;
@@ -3809,14 +3781,14 @@ class WeType : public InputMethodEngineV2 {
         nativeLabels ? Key::keyListFromString("1 2 3 4 5 6 7 8 9") : KeyList{});
     list->setLayoutHint(*config_.appearance->vertical ? CandidateLayoutHint::Vertical
                                   : CandidateLayoutHint::Horizontal);
-    if (s->candidateGrid) {
+    if (s->navigation.expanded) {
       const auto frame = (++candidateGridFrame_ & kCandidateGridFrameMask) << 4;
       list->setLayoutHint(static_cast<CandidateLayoutHint>(
           kCandidateGridLayout | frame | uint32_t(pageSize())));
       std::vector<std::string> labels;
-      for (int i = s->candidateGridStart; i < end; ++i) {
+      for (int i = s->navigation.first; i < end; ++i) {
         const auto digit = std::to_string(i % pageSize() + 1);
-        labels.push_back(i / pageSize() == s->candidatePage
+        labels.push_back(i / pageSize() == s->navigation.page
                              ? nativeLabels ? digit + ". " : digit
                              : " ");
       }
@@ -3826,9 +3798,9 @@ class WeType : public InputMethodEngineV2 {
     const bool wechat = wetype::WeChatEmoticons::isWeChat(ic->program());
     const int previewColumns = candidatePreviewColumns();
     if (!s->preedit.empty() || s->vMode) {
-      for (int slot = s->candidateGridStart; slot < end; ++slot) {
+      for (int slot = s->navigation.first; slot < end; ++slot) {
         std::string display =
-            nativeLabels || s->candidateGrid ? std::string{}
+            nativeLabels || s->navigation.expanded ? std::string{}
                 : std::to_string(list->totalSize() % pageSize() + 1);
         if (slot >= toolsStart && slot < toolsStart + tools) {
           const auto &[name, action] = kVTools[slot - toolsStart];
@@ -3859,18 +3831,14 @@ class WeType : public InputMethodEngineV2 {
         list->append<Word>(this, std::move(display), i, s->revision);
       }
     }
-    if (list->totalSize() && s->candidateGrid) {
-      list->setGlobalCursorIndex(s->candidateCursor - s->candidateGridStart);
+    if (list->totalSize() && s->navigation.expanded) {
+      list->setGlobalCursorIndex(s->navigation.cursor - s->navigation.first);
       ic->inputPanel().setCandidateList(std::move(list));
     } else if (list->totalSize()) {
-      s->candidatePage =
-          std::clamp(s->candidatePage, 0, std::max(0, list->totalPages() - 1));
-      const int pageBegin = s->candidatePage * pageSize();
-      const int pageEnd = std::min(pageBegin + pageSize(), list->totalSize());
-      s->candidateCursor = std::clamp(s->candidateCursor, pageBegin,
-                                      std::max(pageBegin, pageEnd - 1));
-      list->setPage(s->candidatePage);
-      list->setGlobalCursorIndex(s->candidateCursor);
+      if (list->totalSize() != loaded)
+        s->navigation.layout(pageSize(), 1, list->totalSize());
+      list->setPage(s->navigation.page);
+      list->setGlobalCursorIndex(s->navigation.cursor);
       ic->inputPanel().setCandidateList(std::move(list));
     } else
       ic->inputPanel().setCandidateList(nullptr);
@@ -4434,7 +4402,7 @@ public:
         ic->capabilityFlags().test(CapabilityFlag::Password))
       return;
     if (revision >= 0) {
-      if (s->candidateGrid) {
+      if (s->navigation.expanded) {
         if (uint64_t(revision) != s->revision ||
             index >= candidateArraySize(s->candidates.get()))
           return;
@@ -4483,9 +4451,9 @@ public:
   bool commitCandidateEdge(InputContext *ic, State *s, bool last) {
     auto *candidates = s->candidates.get();
     if (!candidates || !json_object_is_type(candidates, json_type_array) ||
-        s->candidateCursor < 0)
+        s->navigation.cursor < 0)
       return false;
-    int index = s->candidateCursor;
+    int index = s->navigation.cursor;
     if (doubleVTools(s)) {
       const int start = int(std::min(size_t(2), candidateArraySize(candidates)));
       if (index >= start && index < start + vToolCount(s))
@@ -4517,19 +4485,22 @@ public:
     commit += utf8::UCS4ToUTF8(character);
     return commitWithoutLearning(ic, s, std::move(commit));
   }
+  void queueSelectionKey(State *s, const KeyEvent &event) {
+    s->deferredKeys.push_back({event.rawKey(), event.isRelease(), event.time(),
+                               replayingForwarded_});
+    s->selectionPending = true;
+  }
   // Decisions based on the visible list must wait for the most recent
   // spelling. Queue following presses and releases behind this event too.
   bool deferUntilCandidates(State *s, KeyEvent &event) {
     if (s->inputSeq <= s->applied)
       return false;
-    s->deferredKeys.push_back({event.rawKey(), event.isRelease(), event.time(),
-                               replayingForwarded_});
-    s->selectionPending = true;
+    queueSelectionKey(s, event);
     event.filterAndAccept();
     return true;
   }
   static bool firstCandidateMatchesSpelling(const State *s) {
-    if (s->candidateCursor || !candidateArraySize(s->candidates.get()))
+    if (s->navigation.cursor || !candidateArraySize(s->candidates.get()))
       return false;
     auto *word = json_object_array_get_idx(s->candidates.get(), 0);
     return json_object_is_type(word, json_type_string) &&
@@ -4547,15 +4518,12 @@ public:
     // after processing those letters.
     if (s->inputSeq > s->applied) {
       if ((doubleVTools(s) || localMatches(s)) && currentKeyEvent_) {
-        const auto &event = *currentKeyEvent_;
-        s->deferredKeys.push_back({event.rawKey(), event.isRelease(), event.time(),
-                                  replayingForwarded_});
-        s->selectionPending = true;
+        queueSelectionKey(s, *currentKeyEvent_);
         return true;
       }
       const unsigned index =
-          pageIndex < 0 ? unsigned(s->candidateCursor)
-                        : unsigned(s->candidatePage * pageSize() + pageIndex);
+          pageIndex < 0 ? unsigned(s->navigation.cursor)
+                        : unsigned(s->navigation.page * pageSize() + pageIndex);
       select(ic, index);
       return true;
     }
@@ -4566,8 +4534,8 @@ public:
         (!list || list->cursorIndex() <= 0))
       return send(ic, "raw");
     const int index = pageIndex < 0 && list ? std::max(list->cursorIndex(), 0)
-                      : s->candidateGrid ? s->candidatePage * pageSize() -
-                                                s->candidateGridStart + pageIndex
+                      : s->navigation.expanded ? s->navigation.page * pageSize() -
+                                                s->navigation.first + pageIndex
                                          : std::max(pageIndex, 0);
     if (list && index >= 0 && index < list->size()) {
       list->candidate(index).select(ic);
@@ -4661,6 +4629,151 @@ public:
       panel(ic, s);
     }
     modeChanged(ic, s);
+  }
+  bool navigateCandidates(KeyEvent &e, State *s, KeySym sym, CommonCandidateList *&list,
+                          bool pageUp, bool pageDown, bool commandModifiers) {
+    auto *ic = e.inputContext();
+    const auto key = e.key();
+    const bool previousCandidate =
+        key.checkKeyList(instance_->globalConfig().defaultPrevCandidate()) ||
+        sym == FcitxKey_Up;
+    const bool nextCandidate =
+        key.checkKeyList(instance_->globalConfig().defaultNextCandidate()) ||
+        sym == FcitxKey_Down;
+    const Key navigationKey(sym, key.states());
+    const bool horizontalNavigation = !s->vMode &&
+        (navigationKey.check(FcitxKey_Left) || navigationKey.check(FcitxKey_Right));
+    // 普通列表与展开面板都必须使用本次拼写的候选，不能消费上一页或空列表。
+    if ((pageUp || pageDown || previousCandidate || nextCandidate ||
+         horizontalNavigation) && deferUntilCandidates(s, e))
+      return true;
+    const bool gridEligible = canExpandCandidates(ic, s);
+    const bool collapseGrid = (!commandModifiers && sym == FcitxKey_Escape) ||
+                              (pageUp && s->navigation.page == 0);
+    if (s->navigation.expanded && (!gridEligible || collapseGrid)) {
+      s->navigation.expanded = false;
+      if (s->candidateFetch && s->selectionPending) {
+        s->deferredKeys.clear();
+        s->selectionPending = false;
+      }
+      updateCandidates(ic, s);
+      ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+      if (gridEligible) {
+        e.filterAndAccept();
+        return true;
+      }
+      list = dynamic_cast<CommonCandidateList *>(ic->inputPanel().candidateList().get());
+    }
+    const int gridTotal = candidateDisplayTotal(s);
+    const bool previousRow = pageUp || (s->navigation.expanded && previousCandidate);
+    const bool nextRow = pageDown || (s->navigation.expanded && nextCandidate);
+    const bool horizontalGridMovement = !commandModifiers &&
+        (sym == FcitxKey_Left || sym == FcitxKey_Right);
+    if (gridEligible && list &&
+        (s->navigation.expanded || (pageDown && gridTotal > pageSize())) &&
+        (nextRow || previousRow || horizontalGridMovement)) {
+      s->navigation.expanded = true;
+      const int loaded = candidateDisplayCount(s);
+      using Direction = wetype::CandidateNavigation::Direction;
+      const auto direction = nextRow ? Direction::Down : previousRow ? Direction::Up
+                            : sym == FcitxKey_Right ? Direction::Right : Direction::Left;
+      if (!s->navigation.move(direction, pageSize(), loaded, gridTotal)) {
+        fetchMoreCandidates(ic, s);
+        if (s->candidateFetch)
+          queueSelectionKey(s, e);
+        e.filterAndAccept();
+        return true;
+      }
+      updateCandidates(ic, s);
+      ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+      if (loaded - s->navigation.cursor <= (candidateGridRows_ + 1) * pageSize())
+        fetchMoreCandidates(ic, s);
+      e.filterAndAccept();
+      return true;
+    }
+
+    // Match the original controller: at the first candidate Left edits the
+    // spelling; Right edits until the caret reaches its end, then selects.
+    // Wubi navigates candidates directly because it has no pinyin caret.
+    const bool candidateNavigation = horizontalNavigation &&
+        list && list->size() &&
+        (*config_.input->mode == wetype_config::InputMode::Wubi ||
+         (sym == FcitxKey_Left && list->globalCursorIndex() > 0) ||
+         (sym == FcitxKey_Right && s->cursor >= s->preedit.size()));
+    if (candidateNavigation) {
+      moveHorizontalCandidate(*list, sym == FcitxKey_Right);
+      s->navigation.page = list->currentPage();
+      s->navigation.cursor = list->globalCursorIndex();
+      ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+      e.filterAndAccept();
+      return true;
+    }
+    if ((sym == FcitxKey_Left || sym == FcitxKey_Right ||
+                      sym == FcitxKey_Home || sym == FcitxKey_End)) {
+      size_t target = s->cursor;
+      if (sym == FcitxKey_Home) {
+        target = s->editableBegin;
+      } else if (sym == FcitxKey_End) {
+        target = s->preedit.size();
+      } else if (sym == FcitxKey_Left && target) {
+        size_t previous = s->editableBegin;
+        for (const auto stop : s->cursorStops) {
+          if (stop >= target)
+            break;
+          if (stop >= s->editableBegin)
+            previous = stop;
+        }
+        if (s->cursorStops.empty() && target > s->editableBegin) {
+          previous = target - 1;
+          while (previous > s->editableBegin &&
+                 (static_cast<unsigned char>(s->preedit[previous]) & 0xc0) ==
+                     0x80)
+            --previous;
+        }
+        target = previous;
+      } else if (sym == FcitxKey_Right && target < s->preedit.size()) {
+        const auto next = std::upper_bound(s->cursorStops.begin(),
+                                           s->cursorStops.end(), target);
+        target = next != s->cursorStops.end()
+                     ? *next
+                     : target + firstUtf8Size(std::string_view(s->preedit).substr(target));
+      }
+      target = std::min(target, s->preedit.size());
+      if (target != s->cursor) {
+        s->cursor = target;
+        clearDisplayState(s);
+        send(ic, "move", "", 0, -1, target);
+        panel(ic, s);
+      }
+      e.filterAndAccept();
+      return true;
+    }
+    if ((pageDown || pageUp)) {
+      if (list) {
+        if (pageDown) {
+          if (list->hasNext())
+            list->next();
+        } else if (list->hasPrev())
+          list->prev();
+        s->navigation.page = list->currentPage();
+        s->navigation.cursor = list->globalCursorIndex();
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+      }
+      e.filterAndAccept();
+      return true;
+    }
+    if (list && (previousCandidate || nextCandidate)) {
+      if (previousCandidate)
+        list->prevCandidate();
+      else
+        list->nextCandidate();
+      s->navigation.page = list->currentPage();
+      s->navigation.cursor = list->globalCursorIndex();
+      ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+      e.filterAndAccept();
+      return true;
+    }
+    return false;
   }
   void keyEvent(const InputMethodEntry &, KeyEvent &e) override {
     auto key = e.key();
@@ -5299,8 +5412,8 @@ public:
           list->prevCandidate();
         else
           list->nextCandidate();
-        s->candidatePage = list->currentPage();
-        s->candidateCursor = list->globalCursorIndex();
+        s->navigation.page = list->currentPage();
+        s->navigation.cursor = list->globalCursorIndex();
         ic->updateUserInterface(UserInterfaceComponent::InputPanel);
         e.filterAndAccept();
         return;
@@ -5352,149 +5465,8 @@ public:
       return;
     }
 
-    const bool previousCandidate =
-        key.checkKeyList(instance_->globalConfig().defaultPrevCandidate()) ||
-        sym == FcitxKey_Up;
-    const bool nextCandidate =
-        key.checkKeyList(instance_->globalConfig().defaultNextCandidate()) ||
-        sym == FcitxKey_Down;
-    const Key navigationKey(sym, key.states());
-    const bool horizontalNavigation = !s->vMode &&
-        (navigationKey.check(FcitxKey_Left) || navigationKey.check(FcitxKey_Right));
-    // 普通列表与展开面板都必须使用本次拼写的候选，不能消费上一页或空列表。
-    if (composing && (pageUp || pageDown || previousCandidate || nextCandidate ||
-                      horizontalNavigation) && deferUntilCandidates(s, e))
+    if (composing && navigateCandidates(e, s, sym, list, pageUp, pageDown, commandModifiers))
       return;
-    const bool gridEligible = composing && canExpandCandidates(ic, s);
-    const bool collapseGrid = (!commandModifiers && sym == FcitxKey_Escape) ||
-                              (pageUp && s->candidatePage == 0);
-    if (s->candidateGrid && (!gridEligible || collapseGrid)) {
-      s->candidateGrid = false;
-      s->pendingCandidateRow = -1;
-      updateCandidates(ic, s);
-      ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-      if (gridEligible) {
-        e.filterAndAccept();
-        return;
-      }
-      list = dynamic_cast<CommonCandidateList *>(ic->inputPanel().candidateList().get());
-    }
-    const int gridTotal = candidateDisplayTotal(s);
-    const bool previousRow = pageUp || (s->candidateGrid && previousCandidate);
-    const bool nextRow = pageDown || (s->candidateGrid && nextCandidate);
-    const bool horizontalGridMovement = !commandModifiers &&
-        (sym == FcitxKey_Left || sym == FcitxKey_Right);
-    if (gridEligible && list &&
-        (s->candidateGrid || (pageDown && gridTotal > pageSize())) &&
-        (nextRow || previousRow || horizontalGridMovement)) {
-      s->candidateGrid = true;
-      const int loaded = candidateDisplayCount(s);
-      if (nextRow || previousRow) {
-        const int row = std::max(0, s->candidatePage + (nextRow ? 1 : -1));
-        const int start = row * pageSize();
-        if (previousRow)
-          s->pendingCandidateRow = -1;
-        if (start < loaded) {
-          s->pendingCandidateRow = -1;
-          s->candidateCursor = std::min(loaded - 1, start + s->candidateCursor % pageSize());
-          s->candidatePage = row;
-        } else if (start < gridTotal) {
-          s->pendingCandidateRow = row;
-        }
-      } else {
-        const int first = s->candidatePage * pageSize();
-        s->candidateCursor = std::clamp(s->candidateCursor +
-            (sym == FcitxKey_Right ? 1 : -1), first, std::min(first + pageSize(), loaded) - 1);
-      }
-      updateCandidates(ic, s);
-      ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-      if (loaded - s->candidateCursor <= (candidateGridRows_ + 1) * pageSize())
-        fetchMoreCandidates(ic, s);
-      e.filterAndAccept();
-      return;
-    }
-
-    // Match the original controller: at the first candidate Left edits the
-    // spelling; Right edits until the caret reaches its end, then selects.
-    // Wubi navigates candidates directly because it has no pinyin caret.
-    const bool candidateNavigation = composing && horizontalNavigation &&
-        list && list->size() &&
-        (*config_.input->mode == wetype_config::InputMode::Wubi ||
-         (sym == FcitxKey_Left && list->globalCursorIndex() > 0) ||
-         (sym == FcitxKey_Right && s->cursor >= s->preedit.size()));
-    if (candidateNavigation) {
-      moveHorizontalCandidate(*list, sym == FcitxKey_Right);
-      s->candidatePage = list->currentPage();
-      s->candidateCursor = list->globalCursorIndex();
-      ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-      e.filterAndAccept();
-      return;
-    }
-    if (composing && (sym == FcitxKey_Left || sym == FcitxKey_Right ||
-                      sym == FcitxKey_Home || sym == FcitxKey_End)) {
-      size_t target = s->cursor;
-      if (sym == FcitxKey_Home) {
-        target = s->editableBegin;
-      } else if (sym == FcitxKey_End) {
-        target = s->preedit.size();
-      } else if (sym == FcitxKey_Left && target) {
-        size_t previous = s->editableBegin;
-        for (const auto stop : s->cursorStops) {
-          if (stop >= target)
-            break;
-          if (stop >= s->editableBegin)
-            previous = stop;
-        }
-        if (s->cursorStops.empty() && target > s->editableBegin) {
-          previous = target - 1;
-          while (previous > s->editableBegin &&
-                 (static_cast<unsigned char>(s->preedit[previous]) & 0xc0) ==
-                     0x80)
-            --previous;
-        }
-        target = previous;
-      } else if (sym == FcitxKey_Right && target < s->preedit.size()) {
-        const auto next = std::upper_bound(s->cursorStops.begin(),
-                                           s->cursorStops.end(), target);
-        target = next != s->cursorStops.end()
-                     ? *next
-                     : target + firstUtf8Size(std::string_view(s->preedit).substr(target));
-      }
-      target = std::min(target, s->preedit.size());
-      if (target != s->cursor) {
-        s->cursor = target;
-        clearDisplayState(s);
-        send(ic, "move", "", 0, -1, target);
-        panel(ic, s);
-      }
-      e.filterAndAccept();
-      return;
-    }
-    if (composing && (pageDown || pageUp)) {
-      if (list) {
-        if (pageDown) {
-          if (list->hasNext())
-            list->next();
-        } else if (list->hasPrev())
-          list->prev();
-        s->candidatePage = list->currentPage();
-        s->candidateCursor = list->globalCursorIndex();
-        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-      }
-      e.filterAndAccept();
-      return;
-    }
-    if (composing && list && (previousCandidate || nextCandidate)) {
-      if (previousCandidate)
-        list->prevCandidate();
-      else
-        list->nextCandidate();
-      s->candidatePage = list->currentPage();
-      s->candidateCursor = list->globalCursorIndex();
-      ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-      e.filterAndAccept();
-      return;
-    }
     const bool configuredSecond =
         key.checkKeyList(*config_.shortcuts->secondCandidateKeys);
     const bool configuredThird =
