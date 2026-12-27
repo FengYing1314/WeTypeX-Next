@@ -110,6 +110,35 @@ class RecoveryTests(unittest.TestCase):
     def test_repeated_rollback_command_keeps_target(self):
         self.interrupt(True, repeat_cli=True)
 
+    def test_explicit_deferred_retry_clears_previous_error(self):
+        m = self.manager
+        m.request_rollback()
+        with patch.object(m, 'validator', return_value=(False, 'temporarily unavailable')), \
+                self.assertRaises(ValueError):
+            m.activate()
+        self.assertIn('error', runtime.read_json(m.pending))
+        with runtime.lock(m.state / 'backend.lock'):
+            self.assertTrue(m.activate()['deferred'])
+        self.assertIn('blocked_on', runtime.read_json(m.pending))
+        # 设置页用 --rollback --defer，插件只激活没有 error 的待办。
+        pending = m.request_rollback()['pending']
+        self.assertNotIn('error', pending)
+        self.assertNotIn('blocked_on', pending)
+        self.assertEqual(pending['generation'], self.old)
+        self.assertTrue(m.activate()['changed'])
+        self.assertEqual(m.target.resolve(), m.store / self.old)
+
+    def test_retry_old_pending_after_committed_rollback(self):
+        m = self.manager
+        m.activate(rollback=True)
+        runtime.atomic_json(m.pending, {'action': 'rollback', 'version': '3.0.4.702',
+                                        'error': 'cleanup interrupted'})
+        pending = m.request_rollback()['pending']
+        self.assertEqual(pending['generation'], self.old)
+        self.assertNotIn('error', pending)
+        self.assertFalse(m.activate()['changed'])
+        self.assertEqual(m.target.resolve(), m.store / self.old)
+
     def test_snapshot_format_change_preserves_active_identity(self):
         m = self.manager
         m.profile('3.0.4.702')['data_compatibility'] = 'legacy'

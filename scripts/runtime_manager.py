@@ -405,19 +405,29 @@ class RuntimeManager:
             if temporary.exists():
                 temporary.unlink()
 
+    def _rollback_target(self, pending, history):
+        if pending.get('action') == 'rollback':
+            if pending.get('generation'):
+                return generation_name(pending['generation'])
+            # 旧版只记录目标版本。若历史已经提交，不得按新历史反向切换。
+            active = read_json(self.target / 'runtime.json')
+            if (pending.get('version') and active.get('version') == pending['version']
+                    and active.get('generation')):
+                return generation_name(active['generation'])
+        previous = history.get('previous')
+        if not previous:
+            raise ValueError('no previous runtime generation is available')
+        return generation_name(previous)
+
     def request_rollback(self):
         with lock(self.setup_lock):
             self.check_existing_target()
-            pending = read_json(self.pending)
-            # 已提交历史但还未清理待办时，重复 --rollback 仍属于同一次请求。
-            if pending.get('action') != 'rollback':
-                previous = read_json(self.history).get('previous')
-                if not previous:
-                    raise ValueError('no previous runtime generation is available')
-                metadata = read_json(self.store / generation_name(previous) / 'runtime.json')
-                atomic_json(self.pending, dict(action='rollback', generation=previous,
-                            version=metadata.get('version', ''), architecture=self.arch,
-                            prepared_at=int(time.time())))
+            desired = self._rollback_target(read_json(self.pending), read_json(self.history))
+            metadata = read_json(self.store / desired / 'runtime.json')
+            # 显式重试保留目标，清除上次失败或等待锁的状态，允许插件接手延迟激活。
+            atomic_json(self.pending, dict(action='rollback', generation=desired,
+                        version=metadata.get('version', ''), architecture=self.arch,
+                        prepared_at=int(time.time())))
             policy = read_json(self.policy)
             policy['suppressed_default'] = self.catalog['default']
             atomic_json(self.policy, policy)
@@ -1218,13 +1228,8 @@ class RuntimeManager:
         rollback = pending.get('action') == 'rollback'
         desired = pending.get('generation')
         if rollback and not desired:
-            # 旧待办只记录了动作。首次解析后立即固定目标，不能在重试时重新反转。
-            active = read_json(self.target / 'runtime.json')
-            if pending.get('version') and active.get('version') == pending['version']:
-                desired = active.get('generation')
-            else:
-                desired = history.get('previous')
-            pending['generation'] = generation_name(desired)
+            desired = self._rollback_target(pending, history)
+            pending['generation'] = desired
             atomic_json(self.pending, pending)
         if not desired:
             return dict(changed=False, **self.status())
