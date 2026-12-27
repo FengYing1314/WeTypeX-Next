@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "default": "3.0.3.697",
+  "default": "3.0.4.702",
   "fallback": "2.2.3.657",
   "archives": {
     "legacy": {
