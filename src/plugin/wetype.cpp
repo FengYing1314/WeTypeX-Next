@@ -2088,6 +2088,7 @@ class WeType : public InputMethodEngineV2 {
     }
     auto message = wire::object();
     wire::put(message.get(), "op", std::string(operation));
+    wire::put(message.get(), "ack_only", true);
     wire::put(message.get(), "token", voiceToken_);
     wire::put(message.get(), "session", int64_t(voiceSession_));
     wire::put(message.get(), "epoch", int64_t(voiceEpoch_));
@@ -2099,10 +2100,13 @@ class WeType : public InputMethodEngineV2 {
                            MSG_NOSIGNAL | MSG_DONTWAIT) == ssize_t(payload.size());
     if (delivered) {
       pollfd wait{fd, POLLIN, 0};
-      char ack;
-      // Local control normally completes in less than a millisecond. Bound
-      // the GUI wait and fall back to the helper if the daemon is restarting.
-      delivered = ::poll(&wait, 1, 5) > 0 && ::recv(fd, &ack, 1, MSG_DONTWAIT) == 1;
+      // 退出中的服务也会回复 JSON。只接受明确成功的短确认，保持输入线程的等待上限。
+      char ack[128];
+      const auto count = ::poll(&wait, 1, 5) > 0
+                             ? ::recv(fd, ack, sizeof(ack), MSG_DONTWAIT)
+                             : 0;
+      auto reply = count > 0 ? wire::parse(std::string(ack, size_t(count))) : wire::Json{};
+      delivered = wire::number(reply.get(), "ok") == 1;
     }
     close(fd);
     if (delivered && std::string_view(operation) == "start")

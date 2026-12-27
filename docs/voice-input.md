@@ -165,7 +165,7 @@ fcitx5-wetypex-voice transcribe /path/to/recording.wav
 
 文件转写遵循当前选择的识别方式；加上 `--traditional` 输出繁体。离线单次输入上限为十分钟，达到时自动结束并保留已识别结果，可再启动下一段。腾讯模型的 `WETYPE_LOCAL_VOICE_CPU=scalar` 可用于排查旧 x86 CPU 的兼容性，通常保持自动选择即可。
 
-文件超过上限时结果包含 `truncated: true`、`limit_reached: true` 与 `reason: duration_limit`，同时向标准错误输出提示；需要完整转写时请先分段。
+文件转写按解码后的音频样本计算十分钟上限，处理耗时和最后一帧的补零不计入。文件超过上限时结果包含 `truncated: true`、`limit_reached: true` 与 `reason: duration_limit`，同时向标准错误输出提示；需要完整转写时请先分段。其他原因导致的提前结束若仍有文字，会标为 `truncated: true` 和 `reason: capture_stopped`。
 
 日志位于 `~/.local/share/fcitx5-wetypex/state/voice/`：
 

@@ -34,6 +34,10 @@ SUPPORT = Path(os.environ.get('WETYPE_SUPPORT_DIR', '/usr/lib/fcitx5-wetypex'))
 CONFIG = preferences.config_path()
 ADDRESS = '\0wetypex-voice-{}-{}'.format(os.getuid(), hashlib.sha256(str(STATE.resolve()).encode()).hexdigest()[:20])
 LIMIT = 131072
+RECORD_SECONDS = 600
+PCM_FRAME = 640  # 16 kHz、单声道、16 位，20 毫秒
+FILE_PCM_BYTES = RECORD_SECONDS * 16000 * 2
+TERMINAL = ('final', 'error', 'cancelled')
 
 
 def code_revision():
@@ -62,10 +66,21 @@ def read_json(path):
 
 
 def atomic_json(path, value):
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False) + '\n', encoding='utf-8')
-    temporary.chmod(0o600)
-    temporary.replace(path)
+    fd, name = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as output:
+            json.dump(value, output, ensure_ascii=False)
+            output.write('\n')
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def voice_preferences():
+    try:
+        return preferences.read_preferences(CONFIG)
+    except (OSError, ValueError):
+        return {'standalone': True}
 
 
 def peer_is_self(connection):
@@ -514,7 +529,7 @@ class Job:
         detached = request['op'] == 'start' and not self.session
         self.pid = 0 if detached else int(request.get('pid', 0))
         self.request = request
-        self.config = preferences.read_preferences(CONFIG)
+        self.config = voice_preferences()
         self.provider = self.config.get('voice_provider', 'original')
         if request.get('provider') == 'local':
             self.provider = 'local'
@@ -532,6 +547,7 @@ class Job:
         self.immediate = False
         self.stop_sent = False
         self.limit_reached = False
+        self.file_complete = False
         self.error = ''
         self.text = ''
         self.since = time.monotonic()
@@ -590,6 +606,8 @@ class Job:
                 pass
 
     def stop(self, immediate=False):
+        if self.done.is_set():
+            return
         self.immediate |= immediate
         self.stop_capture()
         if immediate and self.provider == 'local' and self.text and not self.done.is_set():
@@ -598,10 +616,7 @@ class Job:
             self.timing['stop_to_final_ms'] = round((time.monotonic() - self.stopped_at) * 1000)
             text = punctuation(self.text, self.config.get('voice_punctuation', '智能标点'))
             self.owner.publish(self, 'final', text, error='', reason='immediate')
-            self.done.set()
-            if self.backend and self.backend.process.poll() is None:
-                self.backend.broken = True
-                self.backend.process.kill()
+            self.abort_local_decoder()
             return
         self.owner.publish(self, 'recognizing', self.text)
         if immediate and self.stop_sent:
@@ -610,15 +625,19 @@ class Job:
             except (OSError, RuntimeError) as error:
                 self.owner.fail(self, str(error))
 
-    def cancel(self):
-        self.cancelled = True
-        self.update_overlay('cancelled', 0)
-        self.stop_capture()
-        if self.backend and self.provider == 'local' and self.backend.process.poll() is None:
-            # Kill the isolated decoder rather than queue cancellation behind
-            # buffered PCM on a slow CPU. The next session reloads on demand.
+    def abort_local_decoder(self):
+        # 慢速 CPU 上不必等待已排队的音频解码完毕。
+        if self.backend and self.backend.process.poll() is None:
             self.backend.broken = True
             self.backend.process.kill()
+
+    def cancel(self):
+        self.cancelled = True
+        if not self.done.is_set():
+            self.update_overlay('cancelled', 0)
+        self.stop_capture()
+        if self.provider == 'local':
+            self.abort_local_decoder()
         elif self.started and self.backend and self.backend.process.poll() is None:
             try:
                 self.backend.send({'op': 'cancel', 'token': self.token})
@@ -628,11 +647,14 @@ class Job:
 
     def capture_audio(self):
         pending = bytearray()
+        is_file = bool(self.request.get('file'))
+        remaining = FILE_PCM_BYTES
         last_audio = time.monotonic()
         try:
             while not self.cancelled and not self.done.is_set():
                 current = time.monotonic()
-                if current - self.since > 600:
+                if not is_file and not self.stopped.is_set() and current - self.since >= RECORD_SECONDS:
+                    self.limit_reached = True
                     self.stop_capture()
                 if not select.select([self.capture.stdout], [], [], .1)[0]:
                     if self.stopped.is_set() and current - self.stopped_at > 1:
@@ -640,20 +662,27 @@ class Job:
                     if current - last_audio > 5:
                         raise RuntimeError('音频采集无响应，请检查所选麦克风和音频服务')
                     continue
-                chunk = os.read(self.capture.stdout.fileno(), 640 - len(pending))
+                chunk = os.read(self.capture.stdout.fileno(), PCM_FRAME - len(pending))
+                if is_file:
+                    # 仅额外读到样本才算超长。等长文件的 EOF 和末帧补零都不是截断。
+                    if chunk and not remaining:
+                        self.limit_reached = True
+                        self.stop_capture()
+                        break
+                    remaining -= len(chunk)
                 pending.extend(chunk)
                 if not chunk and not pending:
                     break
                 if chunk:
                     last_audio = time.monotonic()
-                if chunk and len(pending) < 640:
+                if chunk and len(pending) < PCM_FRAME:
                     continue
                 frame = bytes(pending)
                 pending.clear()
                 if 'first_audio_ms' not in self.timing:
                     self.timing['first_audio_ms'] = round((time.monotonic() - self.requested) * 1000)
-                if len(frame) < 640:
-                    frame += bytes(640 - len(frame))
+                if len(frame) < PCM_FRAME:
+                    frame += bytes(PCM_FRAME - len(frame))
                 if not self.stopped.is_set() and time.monotonic() - self.last_level > .1:
                     peak = max((abs(n) for n in array.array('h', frame)), default=0)
                     self.owner.publish(self, 'recording', self.text, level=min(100, peak * 100 // 16000))
@@ -729,13 +758,17 @@ class Job:
             if self.cancelled or self.done.is_set():
                 return
             status = self.capture.wait(timeout=2)
-            if not self.stopped.is_set() and status != 0:
-                if self.request.get('file'):
-                    raise RuntimeError('无法解码音频文件，请检查文件格式、解码插件和 voice/capture.log')
-                raise RuntimeError('无法采集音频，请检查麦克风和 voice/capture.log')
-            self.stop_capture()
-            self.stop_sent = True
-            self.owner.publish(self, 'recognizing', self.text)
+            with self.owner.condition:
+                if self.done.is_set() or self.cancelled:
+                    return
+                if not self.stopped.is_set() and status != 0:
+                    if self.request.get('file'):
+                        raise RuntimeError('无法解码音频文件，请检查文件格式、解码插件和 voice/capture.log')
+                    raise RuntimeError('无法采集音频，请检查麦克风和 voice/capture.log')
+                self.file_complete = not self.stopped.is_set() and status == 0
+                self.stop_capture()
+                self.stop_sent = True
+                self.owner.publish(self, 'recognizing', self.text)
             self.owner.send(self, {'op': 'finish' if self.immediate else 'stop'})
             if not self.done.wait(120 if self.provider == 'local' and self.local_model != 'wetype' else 45):
                 raise RuntimeError('语音识别超时')
@@ -806,19 +839,23 @@ class Service:
 
     def publish(self, job, state, text='', **extra):
         with self.condition:
-            if self.job is not job or job.cancelled:
+            if self.job is not job or job.cancelled or job.done.is_set():
                 return
             if state == 'recording' and job.stopped.is_set():
                 state = 'recognizing'
             if self.latest.get('token') == job.token and self.latest.get('state') == 'polishing' and state in ('recording', 'recognizing'):
                 state = 'polishing'
+            truncated = bool(job.request.get('file')) and (
+                job.limit_reached or (state == 'final' and not job.file_complete))
+            if truncated:
+                extra['reason'] = 'duration_limit' if job.limit_reached else 'capture_stopped'
             self.latest = dict(version=time.monotonic_ns(), daemon_pid=os.getpid(),
                                token=job.token, session=job.session,
                                epoch=job.epoch, state=state, text=text,
                                capture_backend=job.capture_backend,
                                provider=job.provider,
                                limit_reached=job.limit_reached,
-                               truncated=job.limit_reached and bool(job.request.get('file')),
+                               truncated=truncated,
                                timings=dict(job.timing), **extra)
             if job.request.get('source') == 'pad':
                 self.latest['source'] = 'pad'
@@ -827,12 +864,17 @@ class Service:
             if job.session:
                 atomic_json(STATE / 'voice-inbox.json', self.latest)
                 job.update_overlay(state, extra.get('level', 0))
+            # 写入结果和标记终态属于同一次条件锁操作，迟到的线程不能再发布。
+            if state in TERMINAL:
+                job.done.set()
             self.condition.notify_all()
 
     def get_backend(self, job):
         with self.backend_lock:
-            if job.cancelled:
+            if job.cancelled or job.done.is_set():
                 return None
+            if job.provider == 'original' and voice_preferences().get('standalone'):
+                raise RuntimeError('单机模式下无法启动在线语音')
             identity = read_json(ACCOUNT / 'identity.json') if job.provider == 'original' else {}
             signature = (identity.get('uin'), identity.get('device_code'))
             changed = self.backend and (self.backend.provider != job.provider or
@@ -878,22 +920,25 @@ class Service:
             job = self.job
             if not job or job.backend is not backend or job.token != event.get('token') or job.cancelled or job.done.is_set():
                 return
-            kind = event.get('event')
-            if job.provider == 'local' and job.request.get('traditional') and event.get('text'):
-                try:
-                    converted = subprocess.run([job.converter, '-c', 's2t.json'], input=event['text'],
-                                               encoding='utf-8', capture_output=True, timeout=2)
-                    if converted.returncode:
-                        raise RuntimeError('OpenCC 无法转换繁体输出，请检查安装')
-                    event['text'] = converted.stdout
-                except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-                    self.fail(job, str(error))
-                    return
+        kind = event.get('event')
+        if job.provider == 'local' and job.request.get('traditional') and event.get('text'):
+            try:
+                converted = subprocess.run([job.converter, '-c', 's2t.json'], input=event['text'],
+                                           encoding='utf-8', capture_output=True, timeout=2)
+                if converted.returncode:
+                    raise RuntimeError('OpenCC 无法转换繁体输出，请检查安装')
+                event['text'] = converted.stdout
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                self.fail(job, str(error))
+                return
+        with self.condition:
+            if self.job is not job or job.cancelled or job.done.is_set():
+                return
             if job.provider == 'local' and len(json.dumps(event.get('text', ''), ensure_ascii=False).encode()) > 58000:
                 self.fail(job, '识别结果过长，请分段输入')
                 return
             if kind == 'state' and event.get('state') in (2, 3):
-                job.limit_reached = bool(event.get('limit'))
+                job.limit_reached |= bool(event.get('limit'))
                 job.stop_capture()
                 self.publish(job, 'recognizing', job.text)
             elif kind == 'partial':
@@ -919,7 +964,6 @@ class Service:
                 self.publish(job, 'final' if text else 'cancelled' if silent else 'error', text,
                              error='' if text or silent else (job.error or '没有识别到语音'),
                              reason='duration_limit' if job.limit_reached else event.get('reason'))
-                job.done.set()
                 # The focused input context acknowledges an accepted final
                 # result with 'copy'. Discarded/stale results never copy.
 
@@ -1046,6 +1090,8 @@ class Handler(socketserver.StreamRequestHandler):
             if not isinstance(request, dict):
                 raise ValueError('invalid voice request')
             response = self.server.service.request(request)
+            if request.get('ack_only') and request.get('op') != 'transcribe':
+                response = {'ok': bool(response.get('ok'))}
             self.wfile.write((json.dumps(response) + '\n').encode())
             self.wfile.flush()
             if request.get('op') != 'transcribe' or not response.get('ok'):
@@ -1063,7 +1109,7 @@ class Handler(socketserver.StreamRequestHandler):
                 version = status.get('version', 0)
                 self.wfile.write((json.dumps(status) + '\n').encode())
                 self.wfile.flush()
-                if status.get('state') in ('final', 'error', 'cancelled'):
+                if status.get('state') in TERMINAL:
                     break
         except (OSError, ValueError) as error:
             if job and not job.done.is_set():
@@ -1084,7 +1130,7 @@ def serve():
     def terminate(_signum, _frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
-    if preferences.read_preferences(CONFIG).get('voice_provider') != 'local' and (DATA/'fcitx5-wetypex/runtime-transaction.json').exists():
+    if voice_preferences().get('voice_provider') != 'local' and (DATA/'fcitx5-wetypex/runtime-transaction.json').exists():
         setup=Path(__file__).with_name('setup_runtime.py')
         subprocess.run([sys.executable,str(setup),'--activate-pending'],
                        stdout=subprocess.DEVNULL,check=True,timeout=120)
@@ -1278,10 +1324,11 @@ def main():
                     return 0 if event.get('ok') else 1
                 if options.verbose:
                     print(json.dumps(event, ensure_ascii=False), file=sys.stderr)
-                if event.get('state') in ('final', 'error', 'cancelled'):
+                if event.get('state') in TERMINAL:
                     result = dict(event, ok=event['state'] == 'final')
                     if result.get('truncated'):
-                        print('已达到本地语音十分钟上限，文件只转写了前十分钟。', file=sys.stderr)
+                        print('已达到十分钟上限，文件只转写了前十分钟。' if result.get('limit_reached')
+                              else '音频文件提前停止，只返回已转写的部分。', file=sys.stderr)
                     print(json.dumps(result, ensure_ascii=False))
                     return 0 if result['ok'] else 1
             else:

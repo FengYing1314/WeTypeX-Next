@@ -174,18 +174,23 @@ public:
       } else if (op == 'C') { active = false; }
       else if (op == 'P' && active) {
         if (size % 2) throw std::runtime_error("语音帧不完整");
-        std::vector<float> pcm(size / 2);
+        constexpr uint64_t limit = 16000ULL * 600;
+        const bool truncated = samples + size / 2 > limit;
+        std::vector<float> pcm(std::min<uint64_t>(size / 2, limit - samples));
         for (size_t i = 0; i < pcm.size(); ++i) {
           auto n = uint16_t(static_cast<unsigned char>(data[i*2])) | uint16_t(static_cast<unsigned char>(data[i*2+1])) << 8;
           pcm[i] = static_cast<int16_t>(n) / 32768.f;
         }
         samples += pcm.size();
-        if (online) {
+        if (!pcm.empty() && online) {
           api.OnlineStreamAcceptWaveform(stream, 16000, pcm.data(), pcm.size()); decodeOnline();
           auto text = onlineText(); partial(joined(settled, text));
           if (api.OnlineStreamIsEndpoint(online, stream)) { settled = joined(settled, text); api.OnlineStreamReset(online, stream); }
-        } else { api.VoiceActivityDetectorAcceptWaveform(vad, pcm.data(), pcm.size()); segments(); }
-        if (samples >= 16000ULL * 600) {
+        } else if (!pcm.empty()) {
+          api.VoiceActivityDetectorAcceptWaveform(vad, pcm.data(), pcm.size());
+          segments();
+        }
+        if (truncated) {
           std::cout << "{\"event\":\"state\",\"token\":" << quoted(token) << ",\"state\":2,\"limit\":true}" << std::endl;
           finish(false);
         }
