@@ -39,6 +39,18 @@ int main(int argc, char **argv) {
   check(json_object_object_length(patch.get()) == 1 &&
             !wire::number(patch.get(), "smart_input", 1),
         "普通选项不能改动其他字段");
+  check(!wetype_config::sameEngineSettings(before, after), "智能拼写影响引擎会话");
+  auto display = before;
+  display.appearance.mutableValue()->autoSpace.setValue(true);
+  display.phrases.mutableValue()->clipboard.setValue(true);
+  check(wetype_config::sameEngineSettings(before, display), "显示偏好不改变引擎");
+  display.input.mutableValue()->wechatEmoji.setValue(!*before.input->wechatEmoji);
+  check(!wetype_config::sameEngineSettings(before, display), "微信专用开关影响引擎");
+  display = before;
+  display.input.mutableValue()->cloudCandidates.setValue(false);
+  auto offline = display;
+  offline.input.mutableValue()->standalone.setValue(true);
+  check(!wetype_config::sameEngineSettings(display, offline), "无云候选也要切换联网策略");
   auto device = before;
   device.devices.mutableValue()->dictionarySync.setValue(true);
   check(!json_object_object_length(

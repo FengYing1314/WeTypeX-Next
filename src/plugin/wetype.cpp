@@ -1234,7 +1234,6 @@ class WeType : public InputMethodEngineV2 {
   bool networkEnabled() const { return !*config_.input->standalone; }
   std::array<std::string, 128> punctuationMappings_;
   wetype_config::WeTypeConfig config_;
-  wire::Json engineSettings_;
   using IdentityStamp =
       std::tuple<dev_t, ino_t, off_t, time_t, long, time_t, long>;
   std::optional<IdentityStamp> backendIdentity_;
@@ -1251,37 +1250,21 @@ class WeType : public InputMethodEngineV2 {
       return IdentityStamp{};
     return std::nullopt;
   }
-  bool frontendOnly(const wetype_config::WeTypeConfig &before) const {
-    if (before == config_ || child_ <= 0 || failed_ ||
-        runtimePhase_ != RuntimePhase::Idle || !backendIdentity_ ||
-        backendIdentity_ != identityStamp())
-      return false;
-    auto comparable = config_;
-    comparable.devices.setValue(*before.devices);
-    auto *appearance = comparable.appearance.mutableValue();
-    appearance->pageSize.setValue(*before.appearance->pageSize);
-    appearance->vertical.setValue(*before.appearance->vertical);
-    appearance->preeditPosition.setValue(*before.appearance->preeditPosition);
-    appearance->labelStyle.setValue(*before.appearance->labelStyle);
-    appearance->candidateSize.setValue(*before.appearance->candidateSize);
-    appearance->theme.setValue(*before.appearance->theme);
-    auto *input = comparable.input.mutableValue();
-    input->chinesePunctuation.setValue(*before.input->chinesePunctuation);
-    input->rememberPunctuation.setValue(*before.input->rememberPunctuation);
-    comparable.voice.mutableValue()->provider.setValue(*before.voice->provider);
-    comparable.voice.mutableValue()->localModel.setValue(*before.voice->localModel);
-    comparable.voice.mutableValue()->showPanel.setValue(*before.voice->showPanel);
-    comparable.voice.mutableValue()->showOverlay.setValue(*before.voice->showOverlay);
-    comparable.voice.mutableValue()->inlinePreedit.setValue(
-        *before.voice->inlinePreedit);
-    return comparable == before;
-  }
-  void refreshPresentation() {
+  void refreshPresentation(const wetype_config::WeTypeConfig &before) {
+    const bool hideClipboard = *before.phrases->clipboard && !*config_.phrases->clipboard;
     for (const auto &[id, ref] : contexts_)
       if (auto *ic = ref.get()) {
         auto *s = ic->propertyFor(&factory_);
         if (!s->active || ic->capabilityFlags().test(CapabilityFlag::Password))
           continue;
+        if (hideClipboard && (s->vMenu == VMenu::Clipboard ||
+                              (vModeSession_ == s->id && !vModeNative_))) {
+          cancelVMode(ic, "clipboard disabled");
+          continue;
+        }
+        if (*before.input->englishCompletion && !*config_.input->englishCompletion &&
+            ic->hasFocus() && englishCompletionField(ic))
+          commitEnglishWord(ic, s);
         s->navigation.page = s->navigation.cursor / pageSize();
         if (s->vMenu != VMenu::None)
           updateVMenu(ic, s);
@@ -1898,16 +1881,6 @@ class WeType : public InputMethodEngineV2 {
           punctuationMappings_[index] = text;
       }
     }
-    json_object_object_del(j.get(), "punctuation_overrides");
-    for (const char *key : {wetype::clipboardSync.key, wetype::dictionarySync.key,
-                            wetype::phraseSync.key, "page_size", "vertical", "preedit_position",
-                            "candidate_label_style", "candidate_size",
-                            "theme_mode", "chinese_punctuation",
-                            "remember_punctuation", "voice_provider",
-                            "local_voice_model", "voice_show_panel",
-                            "voice_inline_preedit", "voice_show_overlay"})
-      json_object_object_del(j.get(), key);
-    engineSettings_ = std::move(j);
     enforceBuildFeatures();
   }
   int64_t pairedGroup(wetype_config::WeTypeConfig *form = nullptr) const {
@@ -4053,12 +4026,11 @@ public:
         showModeInfo(instance_, ic, "偏好未保存，请检查文件大小、格式和写入权限");
       return;
     }
-    auto oldEngineSettings = std::move(engineSettings_);
     reloadSettings();
     requestDeviceChange(group, devices);
     if (wetype::changesClassicUi(changes.get()))
       instance_->reloadAddonConfig("classicui");
-    applyConfiguration(before, oldEngineSettings.get());
+    applyConfiguration(before);
   }
   void setConfigForInputMethod(const InputMethodEntry &,
                                const RawConfig &raw) override {
@@ -4066,21 +4038,22 @@ public:
   }
   void reloadConfig() override {
     const auto before = config_;
-    auto oldEngineSettings = std::move(engineSettings_);
     reloadSettings();
-    applyConfiguration(before, oldEngineSettings.get());
+    applyConfiguration(before);
   }
 private:
-  void applyConfiguration(const wetype_config::WeTypeConfig &before, json_object *oldEngineSettings) {
-    if (*before.voice->provider != *config_.voice->provider ||
-        *before.voice->localModel != *config_.voice->localModel)
-      cancelVoice();
-    if (frontendOnly(before) && oldEngineSettings && engineSettings_ &&
-        json_object_equal(oldEngineSettings, engineSettings_.get())) {
-      refreshPresentation();
+  void applyConfiguration(const wetype_config::WeTypeConfig &before) {
+    if (child_ <= 0 || failed_ || !backendIdentity_ || backendIdentity_ != identityStamp() ||
+        !wetype_config::sameEngineSettings(before, config_)) {
+      updateBackend(true);
       return;
     }
-    updateBackend(true);
+    if (*before.voice->provider != *config_.voice->provider ||
+        *before.voice->localModel != *config_.voice->localModel ||
+        (voiceHold_ && (!*config_.voice->holdShortcut ||
+                        *before.voice->holdKey != *config_.voice->holdKey)))
+      cancelVoice();
+    refreshPresentation(before);
   }
   void updateBackend(bool restart) {
     if (networkEnabled())

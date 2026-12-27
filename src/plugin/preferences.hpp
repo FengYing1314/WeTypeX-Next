@@ -81,6 +81,17 @@ inline void engineOptions(json_object *request, const WeTypeConfig &config,
             bool(*config.shortcuts->vMode) &&
                 *inputConfig.mode != InputMode::Wubi);
 }
+// 使用引擎实际接收的选项决定会话是否仍适用。开启微信分支比较，避免
+// 漏掉仅在特定应用中发送的开关。单机模式另行决定进程的网络隔离。
+inline bool sameEngineSettings(const WeTypeConfig &before, const WeTypeConfig &after) {
+  if (*before.input->standalone != *after.input->standalone)
+    return false;
+  auto oldOptions = wire::object(), newOptions = wire::object();
+  engineOptions(oldOptions.get(), before, true);
+  engineOptions(newOptions.get(), after, true);
+  return json_object_equal(oldOptions.get(), newOptions.get());
+}
+
 inline int deviceMask(const WeTypeConfig &config) {
   const auto &devices = *config.devices;
   return (*devices.clipboardSync ? wetype::clipboardSync.bit : 0) |

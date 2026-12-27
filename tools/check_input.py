@@ -357,6 +357,22 @@ def client(kimpanel, pid):
     assert key(language_switch)
     print("英文单页补全保留输入，方向键与 Tab 选择高亮词，通过")
 
+    context("SetSurroundingText", "(suu)", " ", 1, 1)
+    compose_snapshot("shi")
+    wait(lambda: len(candidates) == 5)
+    key(right)
+    wait(lambda: cursor == 1)
+    highlighted = candidates[cursor]
+    set_config("Appearance", "AutoSpace", False)
+    wait(lambda: settings().get("auto_space") is False)
+    set_config("PhrasesClipboard", "Clipboard", True)
+    wait(lambda: settings().get("clipboard_enabled"))
+    save_settings({"Appearance": {"AutoSpace": True}, "PhrasesClipboard": {"Clipboard": False}})
+    wait(lambda: settings()["auto_space"] and not settings()["clipboard_enabled"])
+    assert len(candidates) == 5 and candidates[cursor] == highlighted, candidates
+    commit(" ", highlighted)
+    print("编辑自动空格及历史展示时保留输入和高亮，通过")
+
     # 独立工具栏不可用时触发 Fcitx 原生菜单，不访问系统剪贴板。
     history = STATE / "clipboard-history.json"
     history.write_text('["第5章"]', encoding="utf-8")
@@ -377,13 +393,18 @@ def client(kimpanel, pid):
     open_history()
     wait(lambda: "第5章" in candidates)
     commit("1", "第5章")
+    open_history()
+    wait(lambda: "第5章" in candidates)
+    set_config("PhrasesClipboard", "Clipboard", False)
+    wait(lambda: not candidates)
+    assert json.loads(history.read_bytes()) == ["第5章"]
     print("原生菜单隐藏已关闭的剪贴板历史，开启后保留原文，通过")
 
     enter, backspace = 0xff0d, 0xff08
 
     # 语音助手只发布合成消息。首个快捷键需先提交排队中的普通拼写。
     voice_key = 0xffc5  # F8
-    context("SetSurroundingText", "(suu)", " ", 1, 1)
+    context("SetSurroundingText", "(suu)", "第5章 ", 4, 4)
     commits.clear()
     # 用真实设置变更重启核心，挂起 ready 信号，期间仍要能排队按键。
     HOLD.touch()
