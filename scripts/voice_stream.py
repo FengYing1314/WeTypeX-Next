@@ -668,6 +668,9 @@ class Job:
                     if chunk and not remaining:
                         self.limit_reached = True
                         self.stop_capture()
+                        # 解码器可能正阻塞在写管道。读线程不再消费后必须释放读端，
+                        # 否则等待进程退出会超时，已识别的部分结果也无法提交。
+                        self.capture.stdout.close()
                         break
                     remaining -= len(chunk)
                 pending.extend(chunk)

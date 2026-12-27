@@ -133,18 +133,29 @@ class VoiceJobs(unittest.TestCase):
         self.assertFalse(self.service.latest['limit_reached'])
         self.assertEqual(self.service.latest['reason'], 'capture_stopped')
 
-
-    @unittest.skipUnless(shutil.which('ffmpeg'), '没有 FFmpeg')
-    def test_real_file_decoder_end_of_stream(self):
+    def decode_file(self, samples):
         audio = voice.STATE / 'synthetic.wav'
         with wave.open(str(audio), 'wb') as stream:
             stream.setnchannels(1)
             stream.setsampwidth(2)
             stream.setframerate(16000)
-            stream.writeframes(b'\x01\x00' * 480)
+            stream.writeframes(b'\x01\x00' * samples)
         job = self.service.job = voice.Job(self.service, dict(self.request, op='transcribe',
                                                               file=str(audio)))
         job.run()
         self.assertEqual(self.service.latest['state'], 'final')
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), '没有 FFmpeg')
+    def test_real_file_decoder_end_of_stream(self):
+        self.decode_file(480)
         self.assertEqual(b''.join(self.pcm), b'\x01\x00' * 480 + bytes(320))
         self.assertFalse(self.service.latest['truncated'])
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), '没有 FFmpeg')
+    def test_file_limit_releases_blocked_decoder(self):
+        # 剩余 PCM 超过管道容量，FFmpeg 不应在提交部分结果之前等待读端。
+        with patch.object(voice, 'FILE_PCM_BYTES', 1280):
+            self.decode_file(16000 * 90)
+        self.assertEqual(len(self.pcm), 2)
+        self.assertEqual(self.service.latest['reason'], 'duration_limit')
+        self.assertTrue(self.service.latest['truncated'])
