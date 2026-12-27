@@ -68,18 +68,16 @@ ARM64 软件包由 `.github/workflows/packages-arm64.yml` 在原生 ARM64 运行
 发布时需同步更新：
 
 - `CMakeLists.txt` 的版本；
-- `packaging/PKGBUILD.in` 与 `packaging/aur/PKGBUILD` 的 `pkgver` 和 `pkgrel`；
+- `packaging/PKGBUILD.in` 的 `pkgver` 和 `pkgrel`；
 - `README.md` 中的安装文件名。
 
 源码包和 nFPM 元数据从 CMake 与 `pkgrel` 读取版本，Nix 包也从这两处读取。原版核心更新由 `tools/update_upstream.py` 自动生成上述改动，见[维护者自动化](maintainer-automation.md#规范的更新提交)。
-
-AUR 模板采用 GitHub 发布版本，保留给取得维护权后的手动同步使用。只修改 AUR 的依赖或构建参数时，在 AUR 仓库把 `pkgrel` 增为子修订号，例如 `10.1`，并用 `makepkg --printsrcinfo` 重新生成 `.SRCINFO`。`10` 与 `10.1` 使用同一份源码和 SHA-256，可共用下载缓存。pacman 会依次从 `10` 升到 `10.1`、`11`。重跑 GitHub 的 `10` 发布时会保留 AUR 上的 `10.1`。参见 [Arch PKGBUILD 手册](https://man.archlinux.org/man/PKGBUILD.5.en)。
 
 ## GitHub Release
 
 WeTypeX-Next 在 [FengYing1314/WeTypeX-Next](https://github.com/FengYing1314/WeTypeX-Next) 发布。工作流通过 `GITHUB_REPOSITORY` 读取当前仓库。普通 `main` 推送只运行构建检查，迁移时保留的历史标签不用于补发旧版。
 
-推送 `v<版本>-<修订>` 标签会启动 `release.yml`。x86-64 与 ARM64 并行构建，发布作业随后检查源码来源、两种架构的包元数据和全部 SHA-256。所有文件校验通过后才公开草稿。GitHub 发布不会自动推送 AUR。也可以为已有标签手动触发。
+推送 `v<版本>-<修订>` 标签会启动 `release.yml`。x86-64 与 ARM64 并行构建，发布作业随后检查源码来源、两种架构的包元数据和全部 SHA-256。所有文件校验通过后才公开草稿。发布成功后会触发[软件源同步](#软件源与-aur)。已有标签也可手动触发发布。
 
 ```bash
 gh workflow run release.yml -f tag=v<版本>-<修订>
@@ -125,19 +123,19 @@ gh workflow run release.yml --ref main \
    - 上传完成后才公开草稿。存在更高版本的正式发布时，本次发布不标记为“最新”，重建历史版本不会影响用户看到的最新版本；
    - 公开后再次确认发布完整。
 
-### 单独同步 AUR
+### 软件源与 AUR
 
-仅在已取得对应包的维护权、已配置发布密钥，并确认 GitHub Release 已公开时，才可手动同步 AUR 元数据。
+`distribution.yml` 在本仓库的发布工作流成功后运行。它核对最新正式版的主分支来源、版本和下载散列，跳过历史版本及发布预演。Flatpak 从同一提交构建并通过双架构安装测试后，工作流在断网容器中签署 Pacman、APT、RPM 和 Flatpak 软件源，再通过 GitHub Pages 部署。
+
+- Pages 使用 GitHub Actions 部署。将 `package-signing` 环境限制在 `main`，在环境机密 `LINUX_SIGNING_SUBKEY` 中配置与[公钥](../packaging/keys/wetypex-next.asc)匹配的 ASCII 装甲签名子密钥。主密钥保留在发布环境之外。
+- `packaging/aur/PKGBUILD.in` 使用 Release 的双架构 Arch 包及各自的 SHA-256，生成 `fcitx5-wetypex-next-bin`。无 AUR 凭据时仍提供签名构建文件。在 AUR 账号登记专用公钥，并在上述环境配置 `AUR_NEXT_BIN_SSH_KEY` 后，后续正式发布会自动同步。不会修改原项目的 AUR 包。
+- AUR 仅在内容变化时普通推送。仅修改 AUR 打包逻辑时可使用 `1.1` 等子修订号，重跑 `1` 时保留较新的子修订。
+
+手动重试时指定已公开的正式版。省略 `-F dry_run=false` 只验证，不上线。加上 `-F only_aur=true` 只同步 AUR。
 
 ```bash
-gh workflow run release.yml --ref main -f tag=v<版本>-<修订> -F only_aur=true
+gh workflow run distribution.yml --ref main -f tag=v<版本>-<修订> -F dry_run=false
 ```
-
-工作流用 `packaging/aur/PKGBUILD` 更新 `fcitx5-wetypex` AUR 软件包及其 `.SRCINFO`。AUR 上已有更高版本时保留它，不会降级；内容无变化时不提交；推送为普通推送，不改写 AUR 历史。
-
-`only_aur=true` 跳过构建和 GitHub 发布，仅同步 AUR。
-
-AUR 发布需要仓库机密 `AUR_SSH_PRIVATE_KEY`，其公钥需登记在 AUR 账户中。GitHub Release 使用工作流自带的 `GITHUB_TOKEN`。
 
 ## 发布检查
 

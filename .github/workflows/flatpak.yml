@@ -7,12 +7,17 @@ on:
     branches: [main]
     paths: [".github/workflows/flatpak.yml", "CMakeLists.txt", "cmake/**", "src/**", "scripts/**", "data/**", "packaging/PKGBUILD.in", "packaging/flatpak/**"]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_commit:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: flatpak-${{ github.event.pull_request.number || github.ref }}
+  group: flatpak-${{ inputs.source_commit || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -42,6 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.source_commit || github.sha }}
           persist-credentials: false
       - name: 准备 Fcitx5、SDK 与构建工具
         run: |

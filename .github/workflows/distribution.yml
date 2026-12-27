@@ -1,0 +1,168 @@
+name: 同步软件源
+
+on:
+  workflow_run:
+    workflows: ["发布"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已公开的正式版标签
+        required: true
+        type: string
+      dry_run:
+        description: 只构建和验证，不推送 AUR 或部署软件源
+        type: boolean
+        default: true
+      only_aur:
+        description: 只处理 AUR
+        type: boolean
+        default: false
+
+concurrency:
+  group: distribution-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: >-
+      ${{ github.repository == 'FengYing1314/WeTypeX-Next' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event.workflow_run.conclusion == 'success' &&
+            github.event.workflow_run.head_repository.full_name == github.repository &&
+            startsWith(github.event.workflow_run.display_title, 'WeTypeX-Next release v') &&
+            !endsWith(github.event.workflow_run.display_title, ')'))) }}
+    runs-on: ubuntu-24.04
+    outputs:
+      source: ${{ steps.prepare.outputs.source }}
+      tag: ${{ steps.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 核对正式版、标签和安装包散列
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
+        run: |
+          tag=${TAG:-${TITLE#WeTypeX-Next release }}
+          python3 tools/prepare_distribution.py "$tag" dist/channels
+          if [[ -f dist/channels/commit ]]; then
+            echo "source=$(cat dist/channels/commit)" >> "$GITHUB_OUTPUT"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 校验双架构 AUR 下载和生成 .SRCINFO
+        if: steps.prepare.outputs.source
+        run: |
+          docker run --rm --network none --user nobody -e HOME=/tmp -w /tmp \
+            -v "$PWD/dist/channels:/input:ro" \
+            archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36 \
+            bash -euc '
+              cp /input/aur/PKGBUILD /input/aur/*.install /input/native/*.pkg.tar.zst .
+              makepkg --verifysource --noconfirm >&2
+              makepkg --printsrcinfo
+            ' >dist/channels/aur/.SRCINFO
+      - uses: actions/upload-artifact@v7
+        if: steps.prepare.outputs.source
+        with:
+          name: verified-packages
+          path: dist/channels
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  aur:
+    needs: prepare
+    if: needs.prepare.outputs.source && !inputs.dry_run
+    runs-on: ubuntu-24.04
+    environment: package-signing
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-packages
+          path: dist/channels
+      - name: 同步 fcitx5-wetypex-next-bin
+        env:
+          AUR_NEXT_BIN_SSH_KEY: ${{ secrets.AUR_NEXT_BIN_SSH_KEY }}
+        run: packaging/aur/publish.sh dist/channels/aur
+
+  flatpak:
+    needs: prepare
+    if: needs.prepare.outputs.source && !inputs.only_aur
+    uses: ./.github/workflows/flatpak.yml
+    with:
+      source_commit: ${{ needs.prepare.outputs.source }}
+
+  repositories:
+    needs: [prepare, flatpak]
+    runs-on: ubuntu-24.04
+    environment: package-signing
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-packages
+          path: dist/channels
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: fcitx5-wetypex-flatpak-*
+          path: dist/channels
+      - name: 准备仓库工具
+        run: docker build -t wetypex-repositories - <packaging/repositories/Dockerfile
+      - name: 离线生成索引并签名
+        env:
+          LINUX_SIGNING_SUBKEY: ${{ secrets.LINUX_SIGNING_SUBKEY }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          test -n "$LINUX_SIGNING_SUBKEY"
+          mkdir -p dist/site
+          printf '%s\n' "$LINUX_SIGNING_SUBKEY" | docker run --rm -i --network none --read-only \
+            --security-opt no-new-privileges --cap-drop ALL --user "$(id -u):$(id -g)" \
+            --tmpfs /var/tmp:rw,nosuid,nodev,size=128m --tmpfs /tmp:rw,nosuid,nodev,size=512m -e RELEASE_TAG \
+            -v "$PWD/data/icons:/src/data/icons:ro" -v "$PWD/packaging:/src/packaging:ro" -v "$PWD/dist/channels:/input:ro" \
+            -v "$PWD/dist/site:/site" wetypex-repositories bash /src/packaging/repositories/build.sh
+      - uses: actions/upload-pages-artifact@v5
+        if: ${{ !inputs.dry_run }}
+        with:
+          path: dist/site
+
+  deploy:
+    needs: [prepare, repositories]
+    if: ${{ !inputs.dry_run }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 防止并发发布期间软件源降级
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          SOURCE: ${{ needs.prepare.outputs.source }}
+        run: |
+          PYTHONPATH=tools python3 - <<'PY'
+          import os
+          from prepare_distribution import select_release, target_commit
+          tag = os.environ['RELEASE_TAG']
+          if not select_release(tag) or target_commit(tag) != os.environ['SOURCE']:
+              raise SystemExit('Release superseded or tag changed, refusing deployment')
+          PY
+      - uses: actions/deploy-pages@v5
+        id: deployment

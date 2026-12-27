@@ -6,12 +6,12 @@ WeTypeX 可作为 Flatpak 版 Fcitx5 的扩展安装，扩展 ID 为 `org.fcitx.
 
 ## 安装和首次设置
 
-当前提供开发构建和 [CI 安装包](https://github.com/FengYing1314/WeTypeX-Next/actions/workflows/flatpak.yml)，尚未上架 Flathub。以下以用户级安装为例；已有 Flatpak 版 Fcitx5 时跳过第一条：
+请从 Flathub 安装父应用 Fcitx5，再从项目签名软件源安装扩展。已有 Flatpak 版 Fcitx5 时可跳过第一条命令。扩展尚未上架 Flathub。
 
 ```bash
 flatpak install --user flathub org.fcitx.Fcitx5
-flatpak install --user ./fcitx5-wetypex-flatpak-x86_64.flatpak
-# ARM64 使用 fcitx5-wetypex-flatpak-aarch64.flatpak
+flatpak remote-add --user --if-not-exists --from wetypex-next https://fengying1314.github.io/WeTypeX-Next/wetypex-next.flatpakrepo
+flatpak install --user wetypex-next org.fcitx.Fcitx5.Addon.WeTypeX
 ```
 
 完整退出并重新启动 Flatpak 版 Fcitx5，在其配置工具的输入法列表中添加 WeTypeX，再打开 WeTypeX-Next 设置准备原版运行时：
@@ -47,7 +47,7 @@ flatpak override --user --filesystem=xdg-download org.fcitx.Fcitx5
 
 ## 更新和数据位置
 
-适配层由 Flatpak 更新。开发安装包通过重新安装较新的 `.flatpak` 文件更新；正式仓库分发后使用 `flatpak update`。扩展不会调用宿主机的 deb、rpm 或 Arch 安装器。
+从项目软件源安装后使用 `flatpak update --user` 更新。使用 [CI 安装包](https://github.com/FengYing1314/WeTypeX-Next/actions/workflows/flatpak.yml)时需重新安装较新的 `.flatpak` 文件。扩展不会调用宿主机的 deb、rpm 或 Arch 安装器。
 
 原版运行时继续通过 WeTypeX-Next 设置更新、回退和清理。数据位于：
 

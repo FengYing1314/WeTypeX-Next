@@ -84,7 +84,7 @@ WeTypeX 插件 ────────── 候选、预编辑、快捷键、�
 
 - **从源码构建**可按[安装指南](docs/installation.md#从源码构建)准备依赖。NixOS 用户请使用[本仓库的 flake](docs/installation.md#nixos)。
 - **测试构建**见 [GitHub Actions](https://github.com/FengYing1314/WeTypeX-Next/actions/workflows/build.yml)。使用 Flatpak 版 Fcitx5 时，请参阅[扩展安装说明](docs/flatpak.md)。
-- **正式安装包**以[本仓库的 Releases](https://github.com/FengYing1314/WeTypeX-Next/releases) 为准。下载前请确认仓库名、发行版和 CPU 架构。当前没有由本项目维护的 AUR 软件包。
+- **正式安装包**以[本仓库的 Releases](https://github.com/FengYing1314/WeTypeX-Next/releases) 为准。也可添加[项目签名软件源](https://fengying1314.github.io/WeTypeX-Next/)，使用 Pacman、APT、DNF 或 Flatpak 安装和更新。
 
 下列命令仅演示各格式的安装方法。请先取得对应软件包，再将示例中的文件名替换为实际文件名。
 

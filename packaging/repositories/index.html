@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeTypeX-Next · Linux 软件源</title>
+<link rel="icon" href="icon.png">
+<style>
+  :root{color-scheme:light dark;--bg:#f7f8f6;--fg:#172a27;--sub:#4b605b;--accent:#006b52;--line:#cbd7d0;--code:#e9efeb}
+  @media(prefers-color-scheme:dark){:root{--bg:#101b1a;--fg:#e2f1ed;--sub:#b0c6c0;--accent:#73e7c3;--line:#374d48;--code:#1a2b28}}
+  body{max-width:48rem;margin:auto;padding:clamp(1.2rem,5vw,4rem) 1.3rem;font:1rem/1.75 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+  header{display:flex;align-items:center;gap:1rem}h1{font-size:clamp(1.7rem,6vw,2.2rem);margin:0;letter-spacing:-.04em}
+  h2{font-size:1.2rem;margin:2rem 0 .5rem}p{margin:.7rem 0;color:var(--sub)}
+  a,summary{color:var(--accent)}a{text-underline-offset:.2em}summary{padding:.95rem 0;cursor:pointer;font-weight:650}
+  details{border-top:1px solid var(--line)}details[open]{padding-bottom:1rem}details:last-of-type{border-bottom:1px solid var(--line)}
+  pre{padding:.9rem 1rem;overflow:auto;background:var(--code);border-radius:8px;font:.9rem/1.65 ui-monospace,monospace}
+  code{overflow-wrap:anywhere}footer{font-size:.9rem;color:var(--sub);margin-top:2.5rem}img{width:4rem;height:4rem}
+</style>
+<header>
+  <img src="icon.png" alt="">
+  <div><h1>WeTypeX-Next</h1>Linux 软件源 · <a href="https://github.com/FengYing1314/WeTypeX-Next/releases/tag/@TAG@">@TAG@</a></div>
+</header>
+<p>通过 Fcitx5 使用微信输入法。支持 x86-64 和 ARM64，添加下方任意一种软件源后即可通过包管理器更新。</p>
+<h2>核对签名</h2>
+<p>添加软件源前请核对<a href="https://github.com/FengYing1314/WeTypeX-Next/blob/main/docs/installation.md#软件源">项目公布的指纹</a>。主密钥为 <code>@KEY@</code>。</p>
+<pre>curl -fLO @BASE@/wetypex-next.asc
+gpg --show-keys --fingerprint wetypex-next.asc</pre>
+<h2>选择安装方式</h2>
+<details>
+  <summary>Arch Linux · CachyOS</summary>
+  <pre>sudo pacman-key --add wetypex-next.asc
+sudo pacman-key --lsign-key @KEY@</pre>
+  <p>在 <code>/etc/pacman.conf</code> 末尾加入以下三行。</p>
+  <pre>[wetypex-next]
+SigLevel = Required DatabaseRequired
+Server = @BASE@/arch/$arch</pre>
+  <p>同步仓库并更新系统，安装输入法。</p>
+  <pre>sudo pacman -Syu fcitx5-wetypex</pre>
+</details>
+<details>
+  <summary>Debian · Ubuntu</summary>
+  <p>Debian 12/13、Ubuntu 22.04 及以上使用 stable。Ubuntu 20.04 请先核对<a href="https://github.com/FengYing1314/WeTypeX-Next/blob/main/docs/installation.md#ubuntu-2004-legacy-deb">框架版本</a>，再将下方 stable 换成 legacy。两套源只选一套。</p>
+  <pre>sudo install -Dm644 wetypex-next.asc /etc/apt/keyrings/wetypex-next.asc
+echo 'deb [signed-by=/etc/apt/keyrings/wetypex-next.asc] @BASE@/apt stable main' | sudo tee /etc/apt/sources.list.d/wetypex-next.list
+sudo apt update
+sudo apt install fcitx5-wetypex</pre>
+</details>
+<details>
+  <summary>Fedora · DNF</summary>
+  <p>下载<a href="wetypex-next.repo">仓库配置</a>并导入已核对的公钥。DNF 还会单独确认仓库元数据的签名密钥。</p>
+  <pre>sudo rpm --import wetypex-next.asc
+curl -fLO @BASE@/wetypex-next.repo
+sudo install -Dm644 wetypex-next.repo /etc/yum.repos.d/wetypex-next.repo
+sudo dnf install fcitx5-wetypex</pre>
+</details>
+<details>
+  <summary>Flatpak 版 Fcitx5 扩展</summary>
+  <p>在已配置 Flathub 的系统中安装父应用，再添加<a href="wetypex-next.flatpakrepo">扩展仓库</a>。详见<a href="https://github.com/FengYing1314/WeTypeX-Next/blob/main/docs/flatpak.md">扩展设置</a>。</p>
+  <pre>flatpak install --user flathub org.fcitx.Fcitx5
+flatpak remote-add --user --if-not-exists --from wetypex-next @BASE@/wetypex-next.flatpakrepo
+flatpak install --user wetypex-next org.fcitx.Fcitx5.Addon.WeTypeX</pre>
+</details>
+<details>
+  <summary>Arch 备用方案 · 本地构建二进制包</summary>
+  <p>下载 <a href="fcitx5-wetypex-next-bin.tar.gz">fcitx5-wetypex-next-bin 构建文件</a>和<a href="fcitx5-wetypex-next-bin.tar.gz.sig">签名</a>。在下载目录验签、解压并检查 PKGBUILD 和安装脚本，再以普通用户执行 <code>makepkg -si</code>。与上方的原生包互斥，需自行更新。</p>
+  <pre>gpg --dearmor -o wetypex-next.gpg wetypex-next.asc
+gpgv --keyring ./wetypex-next.gpg fcitx5-wetypex-next-bin.tar.gz.sig fcitx5-wetypex-next-bin.tar.gz
+mkdir -p wetypex-next-bin
+tar -xf fcitx5-wetypex-next-bin.tar.gz -C wetypex-next-bin</pre>
+</details>
+<h2>首次使用</h2>
+<p>软件包只含开源适配层。请重启 Fcitx5 并添加 WeTypeX，在设置中阅读并接受原版许可后，从腾讯官方下载运行时。<a href="https://github.com/FengYing1314/WeTypeX-Next/blob/main/docs/installation.md">查看完整安装指南</a></p>
+<footer>基于 panxuc 创建的 WeTypeX，由社区独立维护。<a href="https://github.com/FengYing1314/WeTypeX-Next">源代码与许可</a> · <a href="https://github.com/FengYing1314/WeTypeX-Next/issues">反馈问题</a></footer>
+</html>

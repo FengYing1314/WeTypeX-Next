@@ -2,6 +2,15 @@
 
 本文说明各发行格式的适用系统、安装方法和安装后的首次设置。快速安装命令见[仓库首页](../README.md#安装)。
 
+## 软件源
+
+[项目软件源](https://fengying1314.github.io/WeTypeX-Next/)提供 Pacman、APT、DNF 和 [Flatpak 扩展](flatpak.md)的安装命令。请先核对[签名公钥](../packaging/keys/wetypex-next.asc)，再按所用发行版添加软件源。
+
+- 主密钥指纹为 `7DF4 8F89 0CA6 B6EA 4267 B43C D3B6 E713 91B0 1B15`。
+- 签名子密钥指纹为 `C4B9 830D D0B6 5895 2ACB 9325 A575 D0F7 09E1 E97E`。部分 DNF 版本会显示这个指纹。
+
+APT 的 `stable` 和 `legacy` 使用相同包名，请按下表只选一种。RPM 仓库中的包附有签名，文件散列与 Release 中的未签名版本不同。
+
 ## 选择发行格式
 
 WeTypeX-Next 支持 x86-64 和 ARM64。请按发行版和 CPU 架构选择[最新正式版](https://github.com/FengYing1314/WeTypeX-Next/releases/latest)中的安装包，也可[从源码构建](#从源码构建)。
@@ -25,7 +34,7 @@ sudo pacman -U ./fcitx5-wetypex-<版本>-<修订>-x86_64.pkg.tar.zst
 
 Pacman 从已配置的仓库解析依赖，包括 Fcitx5、LibIME、Qt 6、Bubblewrap、PipeWire、FFmpeg、libc++、curl、json-c、libnotify、Polkit，以及显示微信表情原图所需的 fontconfig、fontTools 和 Pillow。发布包按 makepkg 解析出的实际 OpenSSL SONAME 记录依赖，因此只能安装在提供相同 OpenSSL ABI 的系统上。系统库落后于发布包时，请先升级系统，或用[本仓库的 Arch 构建文件](distribution.md#构建全部格式)在本机编译。
 
-本项目目前未向 AUR 发布软件包。选择同名包前，请检查 `PKGBUILD` 中的仓库和下载地址。
+目前尚未上架 AUR。也可从[项目软件源](https://fengying1314.github.io/WeTypeX-Next/)下载 `fcitx5-wetypex-next-bin` 构建文件及其签名，验签后用 `makepkg -si` 安装。该包和 `fcitx5-wetypex` 互斥，原版核心仍可在设置中升级和回退。
 
 原生包按需要使用 `qemu-user`，Arch 包将其列为可选依赖；Flatpak 扩展自带当前架构的兼容执行器。输入和语音按各自需要的 CPU 指令集分别选择执行方式，见 [CPU 指令集与兼容执行](architecture.md#cpu-指令集与兼容执行)。
 

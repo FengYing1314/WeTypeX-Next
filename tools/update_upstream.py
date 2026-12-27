@@ -28,8 +28,7 @@ from runtime_catalog import discover, validate_url, DOWNLOAD_HOSTS, download_run
 from prepare_macos_runtime import select_slice
 
 CATALOG = 'data/runtime-profiles.json'
-PATHS = (CATALOG, 'CMakeLists.txt', 'packaging/PKGBUILD.in',
-         'packaging/aur/PKGBUILD', 'README.md')
+PATHS = (CATALOG, 'CMakeLists.txt', 'packaging/PKGBUILD.in', 'README.md')
 VERIFY_WORKFLOW = 'upstream-verify.yml'
 COMPLETE_WORKFLOW = 'upstream-complete.yml'
 MAX_AUTOMATIC_ATTEMPTS = 3
@@ -135,9 +134,9 @@ def render(files, metadata, archive):
     previous = project.group(1)
     result['CMakeLists.txt'] = files['CMakeLists.txt'].replace(
         'project(fcitx5-wetypex VERSION ' + previous, 'project(fcitx5-wetypex VERSION ' + new, 1)
-    for path in ('packaging/PKGBUILD.in', 'packaging/aur/PKGBUILD'):
-        result[path] = re.sub(r'^pkgver=.*$', 'pkgver=' + new, files[path], flags=re.M)
-        result[path] = re.sub(r'^pkgrel=\d+$', 'pkgrel=1', result[path], flags=re.M)
+    path = 'packaging/PKGBUILD.in'
+    result[path] = re.sub(r'^pkgver=.*$', 'pkgver=' + new, files[path], flags=re.M)
+    result[path] = re.sub(r'^pkgrel=\d+$', 'pkgrel=1', result[path], flags=re.M)
     old_release = re.search(r'^pkgrel=(\d+)$', files['packaging/PKGBUILD.in'], re.M)
     if not old_release:
         raise ValueError('adapter package revision is missing')
@@ -336,13 +335,13 @@ def request_release(tag):
                         {'为全部架构生成校验和', '保存构建产物'} <= {
                             step['name'] for step in job['steps'] if step['conclusion'] == 'success'}
                         for job in jobs)
-            inputs = dict(tag=tag, only_aur=False)
+            inputs = dict(tag=tag)
             if built:
                 inputs['recover_run'] = str(latest['id'])
             api('/actions/workflows/release.yml/dispatches', 'POST', dict(ref='main', inputs=inputs))
     else:
         api('/actions/workflows/release.yml/dispatches', 'POST',
-            dict(ref='main', inputs=dict(tag=tag, only_aur=False)))
+            dict(ref='main', inputs=dict(tag=tag)))
 
 
 def reconcile(dry_run=False, archive_path=None, base_ref=None):

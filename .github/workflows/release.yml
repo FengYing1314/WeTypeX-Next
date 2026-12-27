@@ -1,5 +1,5 @@
 name: 发布
-run-name: WeTypeX-Next release ${{ inputs.tag || github.ref_name }}${{ inputs.only_aur && ' (AUR only)' || '' }}${{ inputs.dry_run && ' (validation only)' || '' }}
+run-name: WeTypeX-Next release ${{ inputs.tag || github.ref_name }}${{ inputs.dry_run && ' (validation only)' || '' }}
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
@@ -15,11 +15,6 @@ on:
         description: Existing GitHub Release tag to rebuild
         required: true
         type: string
-      only_aur:
-        description: Only sync AUR metadata for an existing release (requires AUR maintainership)
-        required: false
-        default: false
-        type: boolean
       recover_run:
         description: Reuse verified packages from this release workflow run; skip rebuilding
         required: false
@@ -36,14 +31,14 @@ permissions:
 
 jobs:
   arm64:
-    if: ${{ !inputs.only_aur && !inputs.recover_run }}
+    if: ${{ !inputs.recover_run }}
     uses: ./.github/workflows/packages-arm64.yml
     permissions:
       contents: read
     with:
       ref: ${{ inputs.tag || github.ref_name }}
   packages:
-    if: ${{ !inputs.only_aur && !inputs.recover_run }}
+    if: ${{ !inputs.recover_run }}
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -144,7 +139,7 @@ jobs:
   release:
     needs: [arm64, packages]
     if: >-
-      ${{ always() && !inputs.only_aur &&
+      ${{ always() &&
           (inputs.recover_run ||
            (needs.arm64.result == 'success' && needs.packages.result == 'success')) }}
     runs-on: ubuntu-24.04
@@ -170,79 +165,3 @@ jobs:
           args=(--tag "$RELEASE_TAG" --run "$SOURCE_RUN" --directory "$RUNNER_TEMP/release-packages")
           if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
           python3 tools/publish_release.py "${args[@]}"
-
-  aur:
-    needs: release
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.only_aur && !inputs.dry_run }}
-    runs-on: ubuntu-latest
-    container: archlinux:base-devel
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref_name }}
-      - name: 安装 AUR 发布工具
-        run: pacman -Syu --noconfirm curl git openssh
-      - name: 发布 AUR 元数据
-        env:
-          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-        run: |
-          version=$(sed -n 's/^project([^ ]* VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)
-          revision=$(sed -n 's/^pkgrel=//p' packaging/PKGBUILD.in)
-          test "v$version-$revision" = "$RELEASE_TAG"
-          test -n "$AUR_SSH_PRIVATE_KEY"
-          useradd --create-home builder
-          install -d -o builder -g builder -m0700 /home/builder/.ssh
-          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > /home/builder/.ssh/aur
-          ssh-keyscan -H aur.archlinux.org > /home/builder/.ssh/known_hosts
-          chown builder:builder /home/builder/.ssh/aur /home/builder/.ssh/known_hosts
-          chmod 0600 /home/builder/.ssh/aur /home/builder/.ssh/known_hosts
-          git_ssh='ssh -i /home/builder/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/builder/.ssh/known_hosts -o ConnectTimeout=20 -o ConnectionAttempts=3'
-          runuser -u builder -- env \
-            HOME=/home/builder \
-            GIT_SSH_COMMAND="$git_ssh" \
-            RELEASE_TAG="$RELEASE_TAG" \
-            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
-            bash -lc '
-              set -euo pipefail
-              git clone ssh://aur@aur.archlinux.org/fcitx5-wetypex.git "$HOME/aur"
-              version=$(sed -n "s/^project([^ ]* VERSION \([^ ]*\).*/\1/p" "$1/CMakeLists.txt")
-              pkgrel=$(sed -n "s/^pkgrel=//p" "$1/packaging/PKGBUILD.in")
-              if [[ -f "$HOME/aur/PKGBUILD" ]]; then
-                published=$(sed -n "s/^pkgver=//p" "$HOME/aur/PKGBUILD")
-                revision=$(sed -n "s/^pkgrel=//p" "$HOME/aur/PKGBUILD")
-                if [[ $(vercmp "$version-$pkgrel" "$published-$revision") -lt 0 ]]; then
-                  echo "AUR already contains a newer version; keeping it."
-                  exit 0
-                fi
-              fi
-              cp "$1/packaging/aur/PKGBUILD" \
-                 "$1/packaging/aur/fcitx5-wetypex.install" "$HOME/aur/"
-              cd "$HOME/aur"
-              version=$(sed -n "s/^project([^ ]* VERSION \([^ ]*\).*/\1/p" "$1/CMakeLists.txt")
-              pkgrel=$(sed -n "s/^pkgrel=//p" "$1/packaging/PKGBUILD.in")
-              sed -i "s/^pkgver=.*/pkgver=$version/" PKGBUILD
-              sed -i "s/^pkgrel=.*/pkgrel=$pkgrel/" PKGBUILD
-              source_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/fcitx5-wetypex-${version}.tar.gz"
-              curl --retry 3 --retry-all-errors --connect-timeout 15 --max-time 300 \
-                --fail --location --show-error "$source_url" -o source.tar.gz
-              digest="$(sha256sum source.tar.gz | cut -d" " -f1)"
-              expected="$(curl --retry 3 --retry-all-errors --connect-timeout 15 --max-time 300 \
-                --fail --location --show-error \
-                "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/SHA256SUMS" | \
-                awk -v file="fcitx5-wetypex-${version}.tar.gz" '\''$2 == file { print $1 }'\'')"
-              test "$digest" = "$expected"
-              rm source.tar.gz
-              sed -i "s/^sha256sums=(\"SKIP\" /sha256sums=(\"$digest\" /" PKGBUILD
-              makepkg --printsrcinfo > .SRCINFO
-              git config user.name wetypex-release-bot
-              git config user.email actions@users.noreply.github.com
-              git add PKGBUILD fcitx5-wetypex.install .SRCINFO
-              if git diff --cached --quiet; then
-                echo "AUR metadata is already current"
-                exit 0
-              fi
-              git commit -m "chore(release): update fcitx5-wetypex to $version-$pkgrel"
-              git push
-            ' _ "$GITHUB_WORKSPACE"
