@@ -39,38 +39,26 @@ int main(int argc, char **argv) {
   check(json_object_object_length(patch.get()) == 1 &&
             !wire::number(patch.get(), "smart_input", 1),
         "普通选项不能改动其他字段");
-  check(!wetype_config::sameEngineSettings(before, after), "智能拼写影响引擎会话");
+  check(!wetype_config::sameEngineSettings(before, after, true), "智能拼写影响引擎会话");
   auto display = before;
   display.appearance.mutableValue()->autoSpace.setValue(true);
   display.phrases.mutableValue()->clipboard.setValue(true);
-  check(wetype_config::sameEngineSettings(before, display), "显示偏好不改变引擎");
+  check(wetype_config::sameEngineSettings(before, display, true), "显示偏好不改变引擎");
   display.input.mutableValue()->wechatEmoji.setValue(!*before.input->wechatEmoji);
-  check(!wetype_config::sameEngineSettings(before, display), "微信专用开关影响引擎");
-  display = before;
-  display.input.mutableValue()->cloudCandidates.setValue(false);
-  auto offline = display;
-  offline.input.mutableValue()->standalone.setValue(true);
-  check(!wetype_config::sameEngineSettings(display, offline), "无云候选也要切换联网策略");
+  check(!wetype_config::sameEngineSettings(before, display, true), "微信专用开关影响引擎");
   auto snapshot = settings_ui::deviceData(
       wire::parse(R"({"group_id":9007199254740993,"func_switch":9007199254740997})"));
   check(snapshot.value("group_id").toString() == "9007199254740993" &&
             snapshot.value("func_switch").toInt() == 5, "Qt 不得舍入组号或丢失开关低位");
-  auto device = before;
-  device.devices.mutableValue()->dictionarySync.setValue(true);
-  check(!json_object_object_length(
-            wetype_config::changedPreferences(before, device).get()) &&
-            (wetype_config::deviceMask(device) ^ wetype_config::deviceMask(before)) == 4,
-        "设备修改必须单独得到远端成功响应后才能保存");
   auto engine = wire::object();
-  wetype_config::engineOptions(engine.get(), before, false);
+  wetype_config::engineOptions(engine.get(), before, false, true);
   check(wire::number(engine.get(), "fuzzy_nl") &&
             !wire::get(engine.get(), "standalone") &&
             !wire::number(engine.get(), "wechat_emoji"),
         "按客户端生成引擎请求");
 
   after.input.mutableValue()->cloudCandidates.setValue(true);
-  after.input.mutableValue()->standalone.setValue(true);
-  wetype_config::engineOptions(engine.get(), after, false);
+  wetype_config::engineOptions(engine.get(), after, false, false);
   check(!wire::number(engine.get(), "cloud_candidates") &&
             *after.input->cloudCandidates,
         "单机时关闭会话云候选，不覆盖用户的长期偏好");

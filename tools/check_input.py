@@ -225,31 +225,48 @@ def client(kimpanel, pid):
     context("FocusIn")
     controller("SetCurrentIM", "(s)", "wetypex")
     (ROOT / "ready").unlink()
-    shown = show_settings()["Devices"]
-    assert shown == {"ClipboardSync": "True", "DictionarySync": "False", "PhraseSync": "True"}
-    # 表单打开后远端发生变化，用户仅编辑输入设置。不能把旧表单回写给设备。
+    # 旧客户端可能在另一个窗口读取配置后再提交过期的整张表单。
+    legacy_devices = {"ClipboardSync": "True", "DictionarySync": "False", "PhraseSync": "True"}
+    assert "Devices" not in show_settings()
     group_file = STATE / "sync-state.json"
     group_file.write_text('{"group_id":8,"func_switch":7}')
-    save_settings({"Input": {"SmartInput": False}, "Devices": shown})
+    assert "Devices" not in show_settings()
+    save_settings({"Input": {"SmartInput": False}, "Devices": legacy_devices})
     wait(lambda: not settings().get("smart_input", True))
     wait((ROOT / "ready").exists, 55)
+    group_file.write_text('{"group_id":9,"func_switch":7}')
+    save_settings({"Devices": legacy_devices})
     assert not ACCOUNT.exists()
-    group_file.write_text('{"group_id":8,"func_switch":3}')
-    assert show_settings()["Devices"] == shown
-    group_file.write_text('{"group_id":9,"func_switch":3}')
-    set_config("Devices", "ClipboardSync", False)
-    group_file.write_text('{"group_id":8,"func_switch":3}')
-    assert show_settings()["Devices"] == shown
-    set_config("Devices", "DictionarySync", True)
-    wait(lambda: settings().get("device_dictionary_sync"))
-    assert ACCOUNT.read_text().splitlines() == ["group-info 0", "set-functions 8 263"]
-    assert "device_clipboard_sync" not in settings()
-    group_file.write_text('{"group_id":8,"func_switch":7}')
-    assert show_settings()["Devices"]["ClipboardSync"] == "True"
-    set_config("Devices", "ClipboardSync", False)
-    wait(lambda: settings().get("device_clipboard_sync") is False)
-    assert ACCOUNT.read_text().splitlines()[-2:] == ["group-info 0", "set-functions 8 258"]
-    print("设备快照、表单过期、换组和显式修改，通过")
+
+    # 独立设置页传入用户点击的位和组号。重查后保留服务端的其他位。
+    sync_tool = "/usr/bin/fcitx5-wetypex-sync"
+    result = subprocess.run([sync_tool, "--set-functions", "9", "4", "4"],
+                            capture_output=True, timeout=10)
+    assert result.returncode != 0
+    assert ACCOUNT.read_text().splitlines() == ["group-info 0"]
+    result = subprocess.check_output([sync_tool, "--set-functions", "8", "4", "4"],
+                                     timeout=10)
+    assert json.loads(result) == {"ok": True, "group_id": 8, "enabled": 7}
+    assert ACCOUNT.read_text().splitlines() == [
+        "group-info 0", "group-info 0", "set-functions 8 263"]
+    assert not any(key.startswith("device_") for key in settings())
+    ready = ROOT / "ready"
+    # 模拟独立设置窗口启动单机模式，再提交先前打开的旧通用表单。
+    assert "Standalone" not in show_settings()["Input"]
+    ready.unlink()
+    CONFIG.write_text(json.dumps(dict(settings(), standalone=True)))
+    controller("ReloadAddonConfig", "(s)", "wetypex")
+    wait(lambda: ready.exists() and ready.read_text() == "offline", 55)
+    assert "Standalone" not in show_settings()["Input"]
+    ready.unlink()
+    save_settings({"Input": {"SmartInput": True, "Standalone": False}})
+    wait(lambda: ready.exists() and ready.read_text() == "offline", 55)
+    assert settings()["standalone"] and settings()["smart_input"]
+    ready.unlink()
+    CONFIG.write_text(json.dumps(dict(settings(), standalone=False)))
+    controller("ReloadAddonConfig", "(s)", "wetypex")
+    wait(lambda: ready.exists() and ready.read_text() == "online", 55)
+    print("旧配置表单不会改动联网策略和设备，显式修改核对组号并保留其他位，通过")
     # 配置管理器可能将共享 Classic UI 配置指向另一个可写文件。
     if "CandidateSize" in show_settings()["Appearance"]:
         classic = CONFIG.parent / "conf/classicui.conf"
@@ -407,12 +424,15 @@ def client(kimpanel, pid):
     context("SetSurroundingText", "(suu)", "第5章 ", 4, 4)
     commits.clear()
     # 用真实设置变更重启核心，挂起 ready 信号，期间仍要能排队按键。
+    ready.unlink()
     HOLD.touch()
-    set_config("Input", "SmartInput", True)
-    wait(lambda: settings().get("smart_input"))
+    smart_input = not settings().get("smart_input", True)
+    set_config("Input", "SmartInput", smart_input)
+    wait(lambda: settings().get("smart_input") is smart_input)
     compose("ni")
     assert key(voice_key)
     HOLD.unlink()
+    wait(ready.exists, 55)
     wait(lambda: VOICE.exists() and commits)
     assert commits == ["ni"], commits
     commit(enter, "第5章")
@@ -506,7 +526,7 @@ def client(kimpanel, pid):
         CONFIG.write_text(json.dumps(dict(settings(), standalone=offline)))
         context("FocusIn")
         wait(lambda: ready.exists() and ready.read_text() == ("offline" if offline else "online"), 55)
-        assert show_settings()["Input"]["Standalone"] == str(offline)
+        assert settings()["standalone"] is offline
         compose_snapshot("shi")
         wait(lambda: len(candidates) >= 3)
         commit(" ", candidates[0])

@@ -705,15 +705,9 @@ class WeType : public InputMethodEngineV2 {
   uint64_t runtimePollAt_ = 0, runtimeRetryAt_ = 0, lastKeyAt_ = 0;
   uint64_t runtimeDrainAt_ = 0, heartbeatAt_ = 0;
   bool runtimePending_ = false;
-  struct PendingDeviceChange {
-    int64_t group;
-    wetype::DeviceChange change;
-    pid_t child = -1;
-  };
-  std::optional<PendingDeviceChange> pendingDevices_;
-  // Fcitx 可提交完整表单。比较用户实际看见的功能位，不能改用提交时的新快照。
+  // 本地选项以配置页展示的值为基准。
   mutable wetype_config::WeTypeConfig settingsForm_;
-  mutable std::optional<int64_t> settingsGroup_;
+  mutable bool settingsFormRead_ = false;
   std::filesystem::path runtimeRoot() const {
     const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
     auto base = data && *data ? std::filesystem::path(data)
@@ -1231,7 +1225,9 @@ class WeType : public InputMethodEngineV2 {
   }
   void stopSync() { wetype::terminateChild(syncChild_); }
   int pageSize() const { return *config_.appearance->pageSize; }
-  bool networkEnabled() const { return !*config_.input->standalone; }
+  // 通用 Fcitx 表单会重发全部可见字段，联网策略由独立设置明确修改。
+  bool online_ = false;
+  bool networkEnabled() const { return online_; }
   std::array<std::string, 128> punctuationMappings_;
   wetype_config::WeTypeConfig config_;
   using IdentityStamp =
@@ -1848,9 +1844,9 @@ class WeType : public InputMethodEngineV2 {
     finishNumericPreviews();
     reloadLocalDictionary();
     auto j = wetype::preferences::read();
+    online_ = j && !wire::number(j.get(), "standalone");
     if (!j) {
       j = wire::object();
-      wire::put(j.get(), "standalone", true);
       wire::put(j.get(), "auto_update", false);
     }
     const bool chinese = *config_.input->chinesePunctuation;
@@ -1877,68 +1873,6 @@ class WeType : public InputMethodEngineV2 {
       }
     }
     enforceBuildFeatures();
-  }
-  int64_t pairedGroup(wetype_config::WeTypeConfig *form = nullptr) const {
-    auto state = wetype::readJsonFile(stateDirectory() / "sync-state.json");
-    const auto group = wire::number(state.get(), "group_id");
-    if (form && group > 0 && wire::get(state.get(), "func_switch"))
-      wetype_config::showDeviceMask(*form, int(wire::number(state.get(), "func_switch") & 7));
-    return group;
-  }
-  void deviceNotice(const char *message) {
-    if (auto *ic = instance_->lastFocusedInputContext())
-      showModeInfo(instance_, ic, message);
-  }
-  void requestDeviceChange(int64_t group, wetype::DeviceChange change) {
-    if (!change.changed)
-      return;
-    if (pendingDevices_) {
-      deviceNotice("正在修改设备同步设置，请稍后重试");
-      return;
-    }
-    if (!networkEnabled() || group <= 0 || group != pairedGroup()) {
-      deviceNotice("设备开关未保存，请先关闭单机模式并确认配对");
-      return;
-    }
-    pendingDevices_ = PendingDeviceChange{group, change};
-    pollDeviceChange();
-  }
-  void pollDeviceChange() {
-    if (!pendingDevices_)
-      return;
-    auto &pending = *pendingDevices_;
-    if (pending.child <= 0) {
-      if (runtimePhase_ != RuntimePhase::Idle)
-        return;
-      if (networkEnabled() && pairedGroup() == pending.group) {
-        const auto *tool = getenv("WETYPE_SYNC_TOOL");
-        pending.child = wetype::spawnQuietly({
-            tool && *tool ? tool : WETYPE_SYNC_TOOL, "--set-functions",
-            std::to_string(pending.group), std::to_string(pending.change.changed),
-            std::to_string(pending.change.enabled)});
-        if (pending.child > 0)
-          return;
-      }
-    } else {
-      int status = 0;
-      const auto pid = waitpid(pending.child, &status, WNOHANG);
-      if (pid == 0 || (pid < 0 && errno == EINTR))
-        return;
-      if (pid > 0 && WIFEXITED(status) && !WEXITSTATUS(status) &&
-          pairedGroup() == pending.group) {
-        using Result = wetype::preferences::Result;
-        auto result = wetype::preferences::update(pending.change.preferences().get());
-        auto settings = wetype::preferences::read();
-        if (settings)
-          wetype_config::loadDevicePreferences(config_, settings.get());
-        if (result != Result::Saved && result != Result::Unchanged)
-          deviceNotice("设备开关已更新，但本地偏好未保存");
-        pendingDevices_.reset();
-        return;
-      }
-    }
-    pendingDevices_.reset();
-    deviceNotice("设备开关未保存，请检查网络和配对状态后重试");
   }
   void recordClipboard(InputContext *ic) {
     if (!*config_.phrases->clipboard ||
@@ -3372,7 +3306,7 @@ class WeType : public InputMethodEngineV2 {
     const auto &inputConfig = *config_.input;
     wire::put(json.get(), "v_calendar", bareVEnabled() && !s->english);
     wetype_config::engineOptions(json.get(), config_,
-        wetype::WeChatEmoticons::isWeChat(ic->program()));
+        wetype::WeChatEmoticons::isWeChat(ic->program()), networkEnabled());
     wire::put(json.get(), "traditional", int64_t(s->traditional));
     outbound_ += wire::dump(json.get()) + '\n';
     if (outbound_.size() > 262144) {
@@ -3948,7 +3882,6 @@ public:
           if (WETYPE_ENABLE_VOICE && focused && voiceAvailable() && !runtimePending_ && time >= voiceWarmTick_ + 60000000)
             primeVoice();
           pollVModeWindow();
-          pollDeviceChange();
           aiWindows_.erase(std::remove_if(aiWindows_.begin(), aiWindows_.end(),
               [](pid_t pid) {
                 const auto result = waitpid(pid, nullptr, WNOHANG);
@@ -3976,7 +3909,7 @@ public:
       appearance->candidateSize.setValue(current.size);
       appearance->theme.setValue(wetype_config::ThemeMode(current.mode));
     }
-    settingsGroup_ = pairedGroup(&settingsForm_);
+    settingsFormRead_ = true;
     return &settingsForm_;
   }
   std::string subMode(const InputMethodEntry &, InputContext &ic) override {
@@ -4001,19 +3934,15 @@ public:
   void setConfig(const RawConfig &raw) override {
     finishNumericPreviews();
     const auto before = config_;
-    if (!settingsGroup_)
+    const bool wasOnline = networkEnabled();
+    if (!settingsFormRead_)
       getConfig();
-    const auto group = *settingsGroup_;
-    settingsGroup_.reset();
+    settingsFormRead_ = false;
     auto edited = settingsForm_;
     edited.load(raw, true);
-    const int enabled = wetype_config::deviceMask(edited);
-    const wetype::DeviceChange devices{wetype_config::deviceMask(settingsForm_) ^ enabled, enabled};
     auto changes = wetype_config::changedPreferences(settingsForm_, edited);
-    if (!json_object_object_length(changes.get())) {
-      requestDeviceChange(group, devices);
+    if (!json_object_object_length(changes.get()))
       return;
-    }
     using Result = wetype::preferences::Result;
     const auto saved = wetype::savePreferences(changes.get());
     if (saved != Result::Saved && saved != Result::Unchanged) {
@@ -4022,10 +3951,9 @@ public:
       return;
     }
     reloadSettings();
-    requestDeviceChange(group, devices);
     if (wetype::changesClassicUi(changes.get()))
       instance_->reloadAddonConfig("classicui");
-    applyConfiguration(before);
+    applyConfiguration(before, wasOnline);
   }
   void setConfigForInputMethod(const InputMethodEntry &,
                                const RawConfig &raw) override {
@@ -4033,13 +3961,15 @@ public:
   }
   void reloadConfig() override {
     const auto before = config_;
+    const bool wasOnline = networkEnabled();
     reloadSettings();
-    applyConfiguration(before);
+    applyConfiguration(before, wasOnline);
   }
 private:
-  void applyConfiguration(const wetype_config::WeTypeConfig &before) {
+  void applyConfiguration(const wetype_config::WeTypeConfig &before, bool wasOnline) {
     if (child_ <= 0 || failed_ || !backendIdentity_ || backendIdentity_ != identityStamp() ||
-        !wetype_config::sameEngineSettings(before, config_)) {
+        wasOnline != networkEnabled() ||
+        !wetype_config::sameEngineSettings(before, config_, wasOnline)) {
       updateBackend(true);
       return;
     }
@@ -4075,8 +4005,6 @@ public:
     surroundingWatcher_.reset();
     cursorTimer_.reset();
     timer_.reset();
-    if (pendingDevices_)
-      wetype::terminateChild(pendingDevices_->child);
     stop();
     stopSync();
   }

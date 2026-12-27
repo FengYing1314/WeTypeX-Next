@@ -1,6 +1,5 @@
 #pragma once
 
-#include "../common/device_functions.hpp"
 #include "../common/preferences.hpp"
 #include "config.hpp"
 #include <algorithm>
@@ -34,7 +33,6 @@ inline constexpr InputSwitch inputSwitches[] = {
     {"symbol_auto_pair", &InputConfig::symbolAutoPair, false},
     {"address_digit_candidates", &InputConfig::addressDigitCandidates, false},
     {"cloud_candidates", &InputConfig::cloudCandidates, true},
-    {"standalone", &InputConfig::standalone, false},
     {"fuzzy_nl", &InputConfig::fuzzyNl, true},
     {"fuzzy_rl", &InputConfig::fuzzyRl, true},
     {"fuzzy_hf", &InputConfig::fuzzyHf, true},
@@ -57,7 +55,7 @@ inline constexpr InputSwitch inputSwitches[] = {
 };
 
 inline void engineOptions(json_object *request, const WeTypeConfig &config,
-                          bool wechat) {
+                          bool wechat, bool online) {
   const auto &inputConfig = *config.input;
   for (const auto &field : inputSwitches) {
     if (!field.engine)
@@ -67,7 +65,7 @@ inline void engineOptions(json_object *request, const WeTypeConfig &config,
                             option == &InputConfig::largeEmoji;
     const bool enabled = bool(*(inputConfig.*option)) && (!clientOnly || wechat);
     wire::put(request, field.key, enabled &&
-        (option != &InputConfig::cloudCandidates || !*inputConfig.standalone));
+        (option != &InputConfig::cloudCandidates || online));
   }
   wire::put(request, "keyboard",
             int64_t(*inputConfig.mode == InputMode::Wubi ? 5 : 0));
@@ -81,40 +79,15 @@ inline void engineOptions(json_object *request, const WeTypeConfig &config,
             bool(*config.shortcuts->vMode) &&
                 *inputConfig.mode != InputMode::Wubi);
 }
-// 使用引擎实际接收的选项决定会话是否仍适用。开启微信分支比较，避免
-// 漏掉仅在特定应用中发送的开关。单机模式另行决定进程的网络隔离。
-inline bool sameEngineSettings(const WeTypeConfig &before, const WeTypeConfig &after) {
-  if (*before.input->standalone != *after.input->standalone)
-    return false;
+// 比较引擎实际接收的选项，包含仅发送给特定应用的字段。
+inline bool sameEngineSettings(const WeTypeConfig &before, const WeTypeConfig &after,
+                               bool online) {
   auto oldOptions = wire::object(), newOptions = wire::object();
-  engineOptions(oldOptions.get(), before, true);
-  engineOptions(newOptions.get(), after, true);
+  engineOptions(oldOptions.get(), before, true, online);
+  engineOptions(newOptions.get(), after, true, online);
   return json_object_equal(oldOptions.get(), newOptions.get());
 }
 
-inline int deviceMask(const WeTypeConfig &config) {
-  const auto &devices = *config.devices;
-  return (*devices.clipboardSync ? wetype::clipboardSync.bit : 0) |
-         (*devices.phraseSync ? wetype::phraseSync.bit : 0) |
-         (*devices.dictionarySync ? wetype::dictionarySync.bit : 0);
-}
-
-inline void showDeviceMask(WeTypeConfig &config, int mask) {
-  auto *devices = config.devices.mutableValue();
-  devices->clipboardSync.setValue(mask & wetype::clipboardSync.bit);
-  devices->dictionarySync.setValue(mask & wetype::dictionarySync.bit);
-  devices->phraseSync.setValue(mask & wetype::phraseSync.bit);
-}
-
-inline void loadDevicePreferences(WeTypeConfig &config, json_object *settings) {
-  auto *devices = config.devices.mutableValue();
-  devices->clipboardSync.setValue(
-      json_object_get_boolean(wire::get(settings, wetype::clipboardSync.key)));
-  devices->dictionarySync.setValue(
-      json_object_get_boolean(wire::get(settings, wetype::dictionarySync.key)));
-  devices->phraseSync.setValue(
-      json_object_get_boolean(wire::get(settings, wetype::phraseSync.key)));
-}
 inline void loadPreferences(WeTypeConfig &config, json_object *settings) {
   auto boolSetting = [&](const char *name, bool fallback) {
     auto *value = wire::get(settings, name);
@@ -165,7 +138,6 @@ inline void loadPreferences(WeTypeConfig &config, json_object *settings) {
           : CandidateLabelStyle::WeType);
   appearance->theme.setValue(static_cast<ThemeMode>(
       std::clamp(int(wire::number(settings, "theme_mode", 0)), 0, 2)));
-  loadDevicePreferences(config, settings);
   auto *voice = config.voice.mutableValue();
   voice->launchShortcut.setValue(boolSetting("voice_launch_shortcut", true));
   voice->holdShortcut.setValue(boolSetting("voice_hold_shortcut", true));

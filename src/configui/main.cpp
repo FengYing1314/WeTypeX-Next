@@ -15,9 +15,8 @@ public:
       : FcitxQtConfigUIWidget(parent) {
     auto *layout = new QVBoxLayout(this);
     auto *description = new QLabel(
-        QStringLiteral("打开 WeTypeX 设置可管理常用语、设备配对、跨设备同步、"
-                       "语音、外观和隔空传送。所有输入选项与快捷键仍由当前 "
-                       "Fcitx5 配置页保存。"));
+        QStringLiteral("在 WeTypeX 完整设置的“输入”页切换单机模式，"
+                       "在“跨设备”页管理配对、同步和隔空传送。"));
     description->setWordWrap(true);
     auto *open = new QPushButton(QStringLiteral("打开 WeTypeX 完整设置"));
     connect(open, &QPushButton::clicked, this, [] {

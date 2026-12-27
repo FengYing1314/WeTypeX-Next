@@ -106,8 +106,7 @@ FCITX_CONFIGURATION(
     Option<bool> fuzzyUnIong{this, "FuzzyUnIong", "模糊拼音 un/iong", false};
     Option<bool> fuzzyAnAi{this, "FuzzyAnAi", "模糊拼音 an/ai", false};
     Option<bool> fuzzyEngOng{this, "FuzzyEngOng", "模糊拼音 eng/ong", false};
-    Option<bool> cloudCandidates{this, "CloudCandidates", "输入时云候选", true};
-    Option<bool> standalone{this, "Standalone", "单机模式", false};)
+    Option<bool> cloudCandidates{this, "CloudCandidates", "输入时云候选", true};)
 
 FCITX_CONFIGURATION(
     VoiceConfig, Option<VoiceProviderMode> provider{this, "Provider", "识别方式", VoiceProviderMode::Original};
@@ -251,12 +250,6 @@ FCITX_CONFIGURATION(
         KeyListConstrain({KeyConstrainFlag::AllowModifierLess,
                           KeyConstrainFlag::AllowModifierOnly})};)
 
-FCITX_CONFIGURATION(
-    DeviceConfig,
-    Option<bool> clipboardSync{this, "ClipboardSync", "跨设备复制粘贴", false};
-    Option<bool> dictionarySync{this, "DictionarySync", "个人词库同步", false};
-    Option<bool> phraseSync{this, "PhraseSync", "常用语同步", false};)
-
 FCITX_CONFIGURATION(UpdateConfig,
                     Option<bool> autoUpdate{this, "AutoUpdate",
                                             "有新版本时自动更新", true};)
@@ -269,7 +262,6 @@ FCITX_CONFIGURATION(
                                           "常用语和剪贴板"};
     Option<AppearanceConfig> appearance{this, "Appearance", "外观"};
     Option<ShortcutConfig> shortcuts{this, "Shortcuts", "快捷键"};
-    Option<DeviceConfig> devices{this, "Devices", "跨设备"};
     Option<UpdateConfig> update{this, "Update", "升级和反馈"};
     ExternalOption settings{this, "Settings", "完整设置、账号与同步",
                             "fcitx://config/addon/wetypex/settings"};)
