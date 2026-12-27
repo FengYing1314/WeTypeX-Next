@@ -71,7 +71,7 @@ def read_json(path):
     try:
         if Path(path).stat().st_size > 1024 * 1024:
             raise ValueError('runtime metadata is too large')
-        value = json.loads(Path(path).read_text())
+        value = json.loads(Path(path).read_bytes())
         return value if isinstance(value, dict) else {}
     except FileNotFoundError:
         return {}
@@ -103,7 +103,7 @@ def atomic_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
     try:
-        with os.fdopen(fd, 'w') as stream:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(value, stream, ensure_ascii=False, indent=2)
             stream.write('\n')
             stream.flush()
@@ -187,7 +187,8 @@ def exchange(left, right):
 def point(path, target, legacy_backup=None):
     path, target = Path(path), Path(target)
     temporary = path.with_name('.' + path.name + '-' + uuid.uuid4().hex)
-    temporary.symlink_to(os.path.relpath(target, path.parent))
+    # 内核从真实父目录解释相对链接。目标里的 runtime 必须随以后切换而变化。
+    temporary.symlink_to(os.path.relpath(target, path.parent.resolve(strict=True)))
     try:
         if path.exists() and not path.is_symlink():
             if legacy_backup is None:
@@ -545,7 +546,7 @@ class RuntimeManager:
                 allowed = {'runtime.json', 'image.macho', 'manifest.txt', 'symbols.txt',
                            'dicts.txt', 'sha256.txt', 'macho-info.json', 'resources',
                            'flurry', 'wxp2p', 'assets'}
-                quarantine = '.gc-' + self.owner[:12] + '-'
+                quarantine = self.quarantine_prefix
                 for path in sorted(self.store.iterdir()) if self.store.exists() else ():
                     if path.name in keep or path.is_symlink() or not path.is_dir() or \
                             path.resolve() in mounts or path.is_mount():
@@ -865,13 +866,37 @@ class RuntimeManager:
                         prepared_at=int(time.time()), architecture=self.arch))
             return self.status()
 
+    @property
+    def quarantine_prefix(self):
+        return '.gc-' + self.owner[:12] + '-'
+
     def snapshot(self, destination):
-        destination.mkdir(mode=0o700)
-        for name, source in self.roots.items():
-            copy_private(source, destination / name)
-        atomic_json(destination / 'snapshot.json', dict(schema=1, owner=self.owner,
-                    roots=sorted(path.name for path in destination.iterdir())))
-        sync_tree(destination)
+        # 临时目录和最终快照位于同一文件系统。复制前写入归属，断电后仍可安全清理。
+        staging = destination.with_name(self.quarantine_prefix + destination.name)
+        staging.mkdir(mode=0o700)
+        try:
+            roots = []
+            for name, source in sorted(self.roots.items()):
+                try:
+                    mode = source.stat().st_mode
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISDIR(mode):
+                    raise ValueError('expected a user data directory')
+                roots.append(name)
+            atomic_json(staging / 'snapshot.json', dict(schema=1, owner=self.owner, roots=roots))
+            for name in roots:
+                copy_private(self.roots[name], staging / name)
+                if not (staging / name).is_dir():
+                    raise ValueError('user data directory unavailable during snapshot')
+            sync_tree(staging)
+            staging.rename(destination)
+            sync_directory(destination.parent)
+        except Exception:
+            # 不触碰同级备份或未识别目录。若进程在这里终止，后续清理仍检查归属。
+            if staging.is_dir():
+                shutil.rmtree(staging)
+            raise
 
     def recover(self):
         transaction = read_json(self.journal)
@@ -982,6 +1007,8 @@ class RuntimeManager:
                     return []
                 current.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 point(current, source, self.store / ('asset-' + uuid.uuid4().hex))
+                if not current.samefile(source):
+                    raise OSError(errno.EIO, 'font registration did not reach the current runtime')
             except OSError as error:
                 errors.append(str(error))
                 continue
