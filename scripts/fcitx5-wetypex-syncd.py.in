@@ -203,19 +203,20 @@ def _cos_download(url):
         return payload
 
 
-def _send_clipboard_file(command, group_id, payload):
+def _send_clipboard_file(command, cursor, payload):
     sent = {"ok": False}
     try:
         with tempfile.NamedTemporaryFile(dir=state_dir) as transfer:
             transfer.write(payload)
             transfer.flush()
-            sent = call(command, str(group_id), transfer.name)
+            if cursor.generation == clipboard_generation(state_dir):
+                sent = call(command, str(cursor.group_id), transfer.name)
     except OSError:
         pass
     return sent
 
 
-def _send_image_cos(group_id, local, environment):
+def _send_image_cos(cursor, local, environment):
     """Upload AES-128-CTR encrypted PNG to COS and notify the group as type 6."""
     png_bytes = local[1]
     try:
@@ -238,7 +239,8 @@ def _send_image_cos(group_id, local, environment):
         return None
     if limit_kb > 0 and len(ciphertext) > limit_kb * 1024:
         return None
-    if not clipboard_matches(local, environment):
+    # 取令牌和复读剪贴板可能跨过一次暂停。上传前和后续通知前分别检查。
+    if not clipboard_matches(local, environment) or cursor.generation != clipboard_generation(state_dir):
         return {"ok": False}
     try:
         with _cos_request(upload_url, ciphertext):
@@ -255,7 +257,7 @@ def _send_image_cos(group_id, local, environment):
     }
     # Once notification is attempted it may have reached the group. Keep the
     # next poll on the same protocol instead of immediately publishing type 5.
-    return _send_clipboard_file("send-image-cos", group_id,
+    return _send_clipboard_file("send-image-cos", cursor,
                                 json.dumps(descriptor).encode("utf-8"))
 
 
@@ -511,13 +513,11 @@ def clipboard_matches(expected, environment):
             current[2] == expected[2])
 
 
-def set_remote_clipboard(kind, content, environment, expected):
+def set_remote_clipboard(kind, content, environment, expected, generation):
     global clipboard_owner, _x11_environment_cache
     # Decoding or normalizing a remote image can take time. Do not overwrite a
     # local copy that happened since the baseline was read, or after a read
     # failure. Keep the remote cursor unchanged so the next poll can retry.
-    if preferences.offline():
-        return False
     native = expected[3:] == ("wayland",)
     if not native and not clipboard_matches(expected, environment):
         return False
@@ -526,6 +526,8 @@ def set_remote_clipboard(kind, content, environment, expected):
         environment = _x11_environment(environment)
         if environment is None:
             return False
+    if preferences.offline() or generation != clipboard_generation(state_dir):
+        return False
     if wl_copy and not needs_surface and not native:
         mime = "image/png" if kind == "image" else "text/plain;charset=utf-8"
         try:
@@ -582,9 +584,9 @@ def send_local(cursor, item, environment):
         cursor.remember(item)
         return
     if kind == "image":
-        sent = _send_image_cos(cursor.group_id, item, environment)
+        sent = _send_image_cos(cursor, item, environment)
         if sent is None and clipboard_matches(item, environment):
-            sent = _send_clipboard_file("send-image", cursor.group_id, payload)
+            sent = _send_clipboard_file("send-image", cursor, payload)
     else:
         sent = call("send-clipboard", str(cursor.group_id), payload.decode("utf-8"))
     if sent and sent.get("ok"):
@@ -632,7 +634,7 @@ def sync_clipboard(cursor, group, environment, generation):
         skip = _text_clipboard_item(data) is None
     if skip:
         cursor.remote_version = version
-    elif data and set_remote_clipboard(kind, data, environment, local):
+    elif data and set_remote_clipboard(kind, data, environment, local, generation):
         cursor.received(kind, data, version)
 
 

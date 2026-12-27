@@ -17,6 +17,13 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 DAEMON = SCRIPTS / 'fcitx5-wetypex-syncd.py.in'
 
 
+def load_daemon():
+    spec = importlib.util.spec_from_loader('syncd', SourceFileLoader('syncd', str(DAEMON)))
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
 class ClipboardSyncTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -68,7 +75,7 @@ class ClipboardSyncTests(unittest.TestCase):
             return reply(self.data)
         self.fail(f'意外调用 {args[1]}')
 
-    def poll(self, data=b'', route='qt'):
+    def poll(self, data=b'', route='qt', *, expect_no_owner=False):
         self.data, self.route = data, route
         env = {'WETYPE_STATE_DIR': str(self.state), 'XDG_CONFIG_HOME': str(self.state),
                'HOME': str(self.state), 'DISPLAY': ':1'}
@@ -80,15 +87,16 @@ class ClipboardSyncTests(unittest.TestCase):
              patch('shutil.which', side_effect=lambda name: name), \
              patch('subprocess.run', side_effect=self.command), \
              patch('subprocess.Popen', side_effect=AssertionError('意外覆盖本机剪贴板')):
-            spec = importlib.util.spec_from_loader('syncd', SourceFileLoader('syncd', str(DAEMON)))
-            script = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(script)
-            def paste(kind, data, environment, local):
+            script = load_daemon()
+            def paste(kind, data, environment, local, generation):
                 self.assertEqual(kind, 'image')
                 self.pasted.append(data)
                 return True
-            with patch.object(script, 'set_remote_clipboard', paste):
-                script.main()
+            if expect_no_owner:
+                script.main()  # 任何尝试启动剪贴板持有者的操作都会触发上面的断言。
+            else:
+                with patch.object(script, 'set_remote_clipboard', paste):
+                    script.main()
         return json.loads(self.runtime.read_text())
 
     def test_unreadable_text_preserves_baseline_and_next_copy(self):
@@ -186,6 +194,57 @@ class ClipboardSyncTests(unittest.TestCase):
         cursor.select_group(dict(self.group, group_id=2))
         self.assertEqual(cursor.remote_version, 0)
         self.assertFalse(cursor.observe(('text', b'new', 'new')))
+
+    def test_group_switch_during_image_normalization(self):
+        # 读取本机剪贴板后才发生的暂停，也不能让迟到的图片接管剪贴板。
+        original = self.command
+        def pause(args, **kwargs):
+            if args[1] == '--normalize-image':
+                (self.state / 'functions.lock').write_text('2')
+            return original(args, **kwargs)
+        self.command = pause
+        self.group.update(clipboard_version=42, clipboard_type=5,
+                          clipboard_binary=base64.b64encode(b'fixture').decode())
+        self.assertEqual(self.poll(b'local', 'native', expect_no_owner=True)['remote_version'], 0)
+
+    def test_pause_during_upload_token_or_transport(self):
+        with patch.dict(os.environ, {'HOME': str(self.state), 'WETYPE_STATE_DIR': str(self.state)}, clear=True), \
+             patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            script = load_daemon()
+            marker = self.state / 'functions.lock'
+            item = ('image', b'pixels', 'new')
+            for phase in ('token', 'transport', 'fallback', 'normal', 'legacy'):
+                with self.subTest(phase=phase):
+                    cursor = script.ClipboardCursor(group_id=1, local_digest='old', generation='1')
+                    marker.write_text('1')
+
+                    def token(op, *args):
+                        if op != 'apply-cos-token':
+                            self.assertEqual(op, 'send-image' if phase == 'legacy' else 'send-image-cos')
+                            self.assertEqual(args[0], '1')
+                            self.assertTrue(Path(args[1]).is_file())
+                            return dict(ok=True, version=5)
+                        if phase in ('token', 'fallback'):
+                            marker.write_text('2')
+                        return dict(ok=phase not in ('fallback', 'legacy'), upload_url='put', download_url='get')
+
+                    def uploaded(*args):
+                        if phase == 'transport':
+                            marker.write_text('2')
+
+                    with patch.object(script, 'call', side_effect=token) as account, \
+                         patch.object(script, '_is_allowed_cos_url', return_value=True), \
+                         patch.object(script, '_clipboard_md5', return_value='md5'), \
+                         patch.object(script, 'aes_128_ctr', return_value=b'fixture'), \
+                         patch.object(script, 'local_clipboard', return_value=item), \
+                         patch.object(script, '_cos_request') as upload:
+                        upload.return_value.__exit__.side_effect = uploaded
+                        script.send_local(cursor, item, {})
+                        sent = phase in ('normal', 'legacy')
+                        self.assertEqual(upload.call_count, int(phase in ('transport', 'normal')))
+                        self.assertEqual(account.call_count, 2 if sent else 1)
+                        self.assertEqual(cursor.local_digest, 'new' if sent else 'old')
+                        self.assertEqual(cursor.remote_version, 5 if sent else 0)
 
     def test_transient_normalization_failure_retries_same_image(self):
         self.group.update(clipboard_version=42, clipboard_type=5,
