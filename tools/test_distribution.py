@@ -1,5 +1,8 @@
 """在不访问外部服务的情况下验证软件源发布条件和 AUR 模板。"""
+import hashlib
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +23,39 @@ class DistributionTests(unittest.TestCase):
         mock = patch.object(dist, 'pages', return_value=self.releases)
         mock.start()
         self.addCleanup(mock.stop)
+
+    @unittest.skipUnless(shutil.which('zstd'), '便携包需要 zstd')
+    def test_portable_archive_matches_release_file_set(self):
+        project = Path(__file__).resolve().parents[1]
+        for arch in ('x86_64', 'aarch64', 'arm64'):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'CMakeLists.txt').write_text('project(fcitx5-wetypex VERSION 3.0.4.702 LANGUAGES C CXX)\n')
+                packaging = root / 'packaging'
+                packaging.mkdir()
+                (packaging / 'PKGBUILD.in').write_text('pkgrel=10\n')
+                for script in (project / 'packaging').glob('*.sh'):
+                    shutil.copy(script, packaging)
+                # 不运行宿主上的编译、makepkg 或容器，仍执行归档和校验清单流程。
+                (packaging / 'stage.sh').write_text('#!/bin/sh\necho fixture > "$1/item"\n')
+                (packaging / 'stage.sh').chmod(0o755)
+                binary = root / 'bin'
+                binary.mkdir()
+                for tool in ('bash', 'dirname', 'sed', 'head', 'mkdir', 'find', 'rm',
+                             'cut', 'sha256sum', 'sort', 'basename', 'tar', 'zstd'):
+                    (binary / tool).symlink_to(shutil.which(tool))
+                (binary / 'uname').write_text(f'#!/bin/sh\necho {arch}\n')
+                (binary / 'uname').chmod(0o755)
+                subprocess.run(['bash', packaging / 'build-packages.sh'], env={'PATH': str(binary)},
+                               check=True, capture_output=True, timeout=10)
+                [archive] = (root / 'dist').glob('*.tar.zst')
+                self.assertIn(archive.name, dist.release_files(self.tag))
+                payload = subprocess.check_output(['tar', '--zstd', '-xOf', archive, './item'], timeout=10)
+                self.assertEqual(payload, b'fixture\n')
+                self.assertTrue(archive.name.endswith(
+                    '-linux-x86_64.tar.zst' if arch == 'x86_64' else '-linux-aarch64.tar.zst'))
+                self.assertEqual((root / 'dist/SHA256SUMS').read_text(),
+                                 f'{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n')
 
     def test_block_drafts_prereleases_and_incomplete_uploads(self):
         for flag in ('draft', 'prerelease'):

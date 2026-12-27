@@ -34,7 +34,7 @@ def install_font(archive, data, metadata=None):
     from fontTools.ttLib.tables.sbixStrike import Strike
     from PIL import Image
 
-    mapping = json.loads(pathlib.Path(metadata or metadata_path()).read_text())
+    mapping = json.loads(pathlib.Path(metadata or metadata_path()).read_bytes())
     if mapping['version'] != 1 or mapping['font_family'] != FAMILY:
         raise ValueError('Unsupported WeChat emoticon metadata')
     entries = mapping['entries']
@@ -104,7 +104,6 @@ def install_font(archive, data, metadata=None):
 
 
 def main():
-    from setup_runtime import ARCHIVE_SHA, digest
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archive', type=pathlib.Path, required=True)
     parser.add_argument('--data-dir', type=pathlib.Path,
@@ -112,8 +111,12 @@ def main():
                                              pathlib.Path.home() / '.local/share')))
     parser.add_argument('--metadata', type=pathlib.Path)
     args = parser.parse_args()
-    if digest(args.archive) != ARCHIVE_SHA:
-        raise ValueError('Archive SHA-256 mismatch')
+    from runtime_manager import digest, load_catalog
+    catalog = load_catalog()
+    profile = catalog['profiles'][catalog['default']]
+    expected = catalog['archives'][profile['assets_archive']]['sha256']
+    if digest(args.archive) != expected:
+        parser.error('Archive SHA-256 mismatch')
     print(install_font(args.archive, args.data_dir, args.metadata))
 
 

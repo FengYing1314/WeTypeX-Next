@@ -169,15 +169,6 @@ def install_voice_resources(archive, data):
             temporary.write_bytes(source.read(prefix+name))
             temporary.replace(target)
 
-def stream_digest(stream, algorithm):
-    result=hashlib.new(algorithm)
-    for block in iter(lambda: stream.read(1024*1024), b''):
-        result.update(block)
-    return result.hexdigest()
-
-def digest(path):
-    with path.open('rb') as stream:return stream_digest(stream,'sha256')
-
 def probe_core(command, work, user_snapshot=None, report=None, seed_common_phrase=False,
                timeout=25, transport_probe=False):
     """Exercise the same original-engine protocol used by the input method."""

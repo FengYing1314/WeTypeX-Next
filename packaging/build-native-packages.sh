@@ -2,14 +2,8 @@
 set -euo pipefail
 
 project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-version=$(sed -n 's/^project([^ ]* VERSION \([^ ]*\).*/\1/p' "$project_root/CMakeLists.txt" | head -n1)
-revision=$(sed -n 's/^pkgrel=//p' "$project_root/packaging/PKGBUILD.in")
+source "$project_root/packaging/package-info.sh"
 output="${WETYPEX_OUTPUT_DIR:-$project_root/dist}"
-case "$(uname -m)" in
-  x86_64) package_arch=amd64 ;;
-  aarch64|arm64) package_arch=arm64 ;;
-  *) printf 'Unsupported package architecture\n' >&2; exit 1 ;;
-esac
 docker_network_args=()
 if [[ -n "${WETYPEX_DOCKER_NETWORK:-}" ]]; then
     docker_network_args=(--network "$WETYPEX_DOCKER_NETWORK")

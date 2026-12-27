@@ -77,6 +77,16 @@ def read_json(path):
         return {}
 
 
+def load_catalog():
+    path = Path(__file__).with_name('runtime-profiles.json')
+    if not path.exists():
+        path = Path(__file__).resolve().parent.parent / 'data/runtime-profiles.json'
+    catalog = read_json(path)
+    if catalog.get('schema') != 1:
+        raise ValueError('unsupported runtime compatibility catalog')
+    return catalog
+
+
 def sync_directory(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -241,12 +251,7 @@ class RuntimeManager:
         self.owner = hashlib.sha256((str(self.root) + '\n' + str(self.target)).encode()).hexdigest()
         self.cache_reference = self.cache / ('.retained-' + hashlib.sha256(
             (str(self.root) + '\n' + str(self.target)).encode()).hexdigest() + '.json')
-        catalog = Path(__file__).with_name('runtime-profiles.json')
-        if not catalog.exists():
-            catalog = Path(__file__).resolve().parent.parent / 'data/runtime-profiles.json'
-        self.catalog = read_json(catalog)
-        if self.catalog.get('schema') != 1:
-            raise ValueError('unsupported runtime compatibility catalog')
+        self.catalog = load_catalog()
         self.arch = {'x86_64': 'x86_64', 'amd64': 'x86_64',
                      'aarch64': 'arm64', 'arm64': 'arm64'}.get(platform.machine())
         if platform.system() != 'Linux' or self.arch is None:

@@ -65,6 +65,8 @@ ARM64 软件包由 `.github/workflows/packages-arm64.yml` 在原生 ARM64 运行
 - **版本**：`CMakeLists.txt` 中 `project(... VERSION ...)`，与兼容清单默认原版输入核心版本一致；
 - **修订**：`packaging/PKGBUILD.in` 的 `pkgrel`，表示同一版本的适配层打包修订。
 
+本地便携包和发布校验使用同一种命名规则 `fcitx5-wetypex-<版本>-<修订>-linux-<架构>.tar.zst`，架构为 `x86_64` 或 `aarch64`。源码包仍仅使用原版版本号。
+
 发布时需同步更新：
 
 - `CMakeLists.txt` 的版本；

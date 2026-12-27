@@ -2,26 +2,28 @@
 set -euo pipefail
 
 project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-version=$(sed -n 's/^project([^ ]* VERSION \([^ ]*\).*/\1/p' "$project_root/CMakeLists.txt" | head -n1)
+source "$project_root/packaging/package-info.sh"
 output="$project_root/dist"
-architecture=$(uname -m)
 stage="$output/root"
 
-mkdir -p "$output"
-find "$output" "$output/arch" "$output/debian" "$output/fedora" "$output/ubuntu20" \
-    -maxdepth 1 -type f \
+directories=("$output" "$output/arch" "$output/debian" "$output/fedora" "$output/ubuntu20")
+mkdir -p "${directories[@]}"
+artifacts() {
+    find "${directories[@]}" -maxdepth 1 -type f \
     \( -name 'fcitx5-wetypex-*.tar.gz' -o \
        -name 'fcitx5-wetypex-*.tar.zst' -o \
        -name 'fcitx5-wetypex-*.rpm' -o \
        -name 'fcitx5-wetypex_*.deb' -o \
        -name 'fcitx5-wetypex-legacy_*.deb' -o \
        -name 'fcitx5-wetypex-*.pkg.tar.zst' \) \
-    -delete 2>/dev/null || true
+    "$@"
+}
+artifacts -delete
 rm -rf "$stage"
 mkdir -p "$stage"
 "$project_root/packaging/stage.sh" "$stage"
 
-tar --zstd -C "$stage" -cf "$output/fcitx5-wetypex-${version}-linux-${architecture}.tar.zst" .
+tar --zstd -C "$stage" -cf "$output/fcitx5-wetypex-${version}-${revision}-linux-${architecture}.tar.zst" .
 
 if command -v nfpm >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
     "$project_root/packaging/build-native-packages.sh"
@@ -41,12 +43,5 @@ fi
     while IFS= read -r -d '' file; do
         digest=$(sha256sum "$file" | cut -d' ' -f1)
         printf '%s  %s\n' "$digest" "$(basename "$file")"
-    done < <(find . ./arch ./debian ./fedora ./ubuntu20 -maxdepth 1 -type f \
-        \( -name 'fcitx5-wetypex-*.tar.gz' -o \
-           -name 'fcitx5-wetypex-*.tar.zst' -o \
-           -name 'fcitx5-wetypex-*.rpm' -o \
-           -name 'fcitx5-wetypex_*.deb' -o \
-           -name 'fcitx5-wetypex-legacy_*.deb' -o \
-           -name 'fcitx5-wetypex-*.pkg.tar.zst' \) \
-        -print0 | sort -z)
+    done < <(artifacts -print0 | sort -z)
 ) >"$output/SHA256SUMS"

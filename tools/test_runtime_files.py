@@ -1,5 +1,11 @@
 """用临时用户目录检查资源修复、链接和运行时文件操作。"""
 import errno
+import hashlib
+import io
+import json
+import shutil
+import subprocess
+import zipfile
 import os
 from pathlib import Path
 import sys
@@ -11,6 +17,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     import setup_runtime
     import runtime_manager as runtime
+    import wechat_emoticons
 
 
 class FileTests(unittest.TestCase):
@@ -25,6 +32,45 @@ class FileTests(unittest.TestCase):
         self.manager = runtime.RuntimeManager(self.data, self.data / 'fcitx5-wetypex/runtime',
                                               lambda *args: (True, ''), None, None)
         self.manager.store.mkdir(parents=True)
+
+    def test_font_tool_help_and_untrusted_archive(self):
+        tool = SCRIPTS / 'wechat_emoticons.py'
+        help_result = subprocess.run([sys.executable, tool, '--help'], capture_output=True, timeout=10)
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        self.assertIn(b'--archive', help_result.stdout)
+        archive = self.data / 'invalid.zip'
+        archive.write_bytes(b'fixture')
+        result = subprocess.run([sys.executable, tool, '--archive', archive], capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'SHA-256 mismatch', result.stderr)
+        self.assertFalse((self.data / 'fonts').exists())
+
+    def test_standalone_font_uses_default_profiles_assets_archive(self):
+        from PIL import Image
+        from fontTools.ttLib import TTFont
+
+        share = self.data.parent / 'support'
+        share.mkdir()
+        for name in ('runtime_manager.py', 'runtime_catalog.py', 'wechat_emoticons.py'):
+            shutil.copy(SCRIPTS / name, share)
+        picture = io.BytesIO()
+        Image.new('RGBA', (8, 8), 'orange').save(picture, 'PNG')
+        archive = self.data / 'fixture.zip'
+        with zipfile.ZipFile(archive, 'w') as output:
+            output.writestr(wechat_emoticons.ARCHIVE_PREFIX + 'test.png', picture.getvalue())
+        (share / 'wechat-emoticons.json').write_text(json.dumps(dict(
+            version=1, font_family=wechat_emoticons.FAMILY, entries=[dict(codepoint=0xe001, asset='test.png')])))
+        (share / 'runtime-profiles.json').write_text(json.dumps(dict(
+            schema=1, default='new', profiles=dict(new=dict(assets_archive='shared')),
+            archives=dict(new=dict(sha256='0' * 64),
+                          shared=dict(sha256=hashlib.sha256(archive.read_bytes()).hexdigest())))))
+        # 禁止调用系统 fc-cache，所有写入留在测试用户下。
+        result = subprocess.run([sys.executable, share / 'wechat_emoticons.py', '--archive', archive],
+                                env=dict(os.environ, PATH=str(share)), capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with TTFont(self.data / runtime.FONT_ASSET) as font:
+            self.assertIn(0xe001, font.getBestCmap())
+            self.assertIn(32, font['sbix'].strikes)
 
     def test_icons_only_fills_missing_theme_assets(self):
         package = self.data.parent / 'share'
