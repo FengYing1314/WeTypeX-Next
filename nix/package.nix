@@ -15,6 +15,7 @@
   json_c,
   fontconfig,
   wayland,
+  wayland-scanner,
   curl,
   llvmPackages,
   python3,
@@ -131,6 +132,7 @@ stdenv.mkDerivation {
     cmake
     ninja
     pkg-config
+    wayland-scanner
     kdePackages.extra-cmake-modules
     kdePackages.wrapQtAppsHook
     python

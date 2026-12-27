@@ -101,6 +101,26 @@ target_compile_definitions(fcitx5-wetypex-settings PRIVATE
   WETYPE_RUNTIME_PROFILES="${CMAKE_INSTALL_FULL_DATADIR}/fcitx5-wetypex/runtime-profiles.json"
   WETYPE_VERSION="${PROJECT_VERSION}-${WETYPE_PACKAGE_RELEASE}")
 add_executable(fcitx5-wetypex-clipboard-set src/clipboard/main.cpp)
+find_program(WETYPE_WAYLAND_SCANNER wayland-scanner)
+if(WETYPE_WAYLAND_SCANNER)
+  target_compile_definitions(fcitx5-wetypex-clipboard-set PRIVATE WETYPE_DATA_CONTROL)
+  target_sources(fcitx5-wetypex-clipboard-set PRIVATE src/clipboard/wayland_clipboard.cpp)
+  target_include_directories(fcitx5-wetypex-clipboard-set PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+  foreach(name ext-data-control-v1 wlr-data-control-unstable-v1)
+    set(xml "${CMAKE_CURRENT_SOURCE_DIR}/data/wayland/${name}.xml")
+    add_custom_command(OUTPUT ${name}.h ${name}.c
+      COMMAND "${WETYPE_WAYLAND_SCANNER}" client-header "${xml}" ${name}.h
+      COMMAND "${WETYPE_WAYLAND_SCANNER}" private-code "${xml}" ${name}.c
+      DEPENDS "${xml}" VERBATIM)
+    target_sources(fcitx5-wetypex-clipboard-set PRIVATE
+      ${CMAKE_CURRENT_BINARY_DIR}/${name}.h ${CMAKE_CURRENT_BINARY_DIR}/${name}.c)
+    file(READ "${xml}" protocol)
+    string(REGEX MATCH "<copyright>([^<]*)</copyright>" notice "${protocol}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${name}-LICENSE" "${CMAKE_MATCH_1}")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${name}-LICENSE"
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fcitx5-wetypex)
+  endforeach()
+endif()
 target_link_libraries(fcitx5-wetypex-clipboard-set PRIVATE ${WETYPE_QT_PACKAGE}::Gui PkgConfig::WETYPE_WAYLAND)
 add_library(wetypex-config-ui MODULE src/configui/main.cpp)
 set_target_properties(wetypex-config-ui PROPERTIES AUTOMOC TRUE PREFIX "lib"
@@ -283,6 +303,18 @@ include(CPack)
 
 include(cmake/LocalVoice.cmake)
 
+if(NOT DEFINED WETYPE_ENABLE_VOICE OR WETYPE_ENABLE_VOICE)
+  add_executable(wetypex-voice-indicator src/voice_pad_overlay.cpp)
+  target_link_libraries(wetypex-voice-indicator PRIVATE ${WETYPE_QT_PACKAGE}::Widgets ${WETYPE_QT_PACKAGE}::Network)
+  if(TARGET LayerShellQt::Interface)
+    target_compile_definitions(wetypex-voice-indicator PRIVATE WETYPE_LAYER_SHELL)
+    target_link_libraries(wetypex-voice-indicator PRIVATE
+      LayerShellQt::Interface PkgConfig::WETYPE_WAYLAND)
+    set(WETYPE_WAYLAND_OVERLAY "${CMAKE_INSTALL_FULL_DATADIR}/fcitx5-wetypex/wetypex-voice-indicator")
+  endif()
+  install(TARGETS wetypex-voice-indicator RUNTIME DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5-wetypex)
+endif()
+
 option(WETYPE_VOICE_PAD "Build the optional desktop voice shortcut" OFF)
 if(WETYPE_VOICE_PAD)
   if(WETYPE_FLATPAK)
@@ -299,14 +331,6 @@ if(WETYPE_VOICE_PAD)
   install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/wetypex-voice-pad DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/wetypex-voice-pad.service DESTINATION lib/systemd/user)
   install(TARGETS wetypex-voice-overlay RUNTIME DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5-wetypex)
-  if(TARGET LayerShellQt::Interface)
-    add_executable(wetypex-voice-overlay-wayland src/voice_pad_overlay.cpp)
-    target_link_libraries(wetypex-voice-overlay-wayland PRIVATE
-      ${WETYPE_QT_PACKAGE}::Widgets LayerShellQt::Interface)
-    install(TARGETS wetypex-voice-overlay-wayland
-      RUNTIME DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5-wetypex)
-  endif()
-  find_program(WETYPE_WAYLAND_SCANNER wayland-scanner)
   pkg_check_modules(VOICE_XKBCOMMON QUIET IMPORTED_TARGET xkbcommon)
   if(WETYPE_WAYLAND_SCANNER AND TARGET PkgConfig::VOICE_XKBCOMMON)
     set(protocol "${CMAKE_CURRENT_SOURCE_DIR}/data/wayland/virtual-keyboard-unstable-v1.xml")
@@ -333,4 +357,7 @@ if(BUILD_TESTING)
   add_test(NAME address-composition COMMAND test-address-composition)
   add_executable(test-appearance tools/test_appearance.cpp)
   add_test(NAME appearance COMMAND test-appearance)
+  add_executable(test-local-dictionary tools/test_local_dictionary.cpp)
+  target_link_libraries(test-local-dictionary PRIVATE Fcitx5::Utils)
+  add_test(NAME local-dictionary COMMAND test-local-dictionary)
 endif()

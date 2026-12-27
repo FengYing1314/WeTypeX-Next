@@ -118,10 +118,16 @@ def copy_to_clipboard(text, valid=lambda: True):
         payload = text.encode('utf-8')
     except UnicodeError:
         return False, None
-    if len(payload) > 65536:
+    if len(payload) > 65536 or b'\0' in payload:
         return False, None
     environment = dict(os.environ, QT_IM_MODULE='none')
+    environment.pop('WAYLAND_SOCKET', None)
     helper = clipboard_helper()
+    if environment.get('WAYLAND_DISPLAY') and helper and valid():
+        ok, owner = _hold_clipboard([helper, '--wayland-copy', '--notify-ready'],
+                                    payload, environment, valid)
+        if ok:
+            return True, owner
     wl_copy = shutil.which('wl-copy')
     protocols = set()
     if environment.get('WAYLAND_DISPLAY') and helper and wl_copy:
@@ -160,13 +166,17 @@ def copy_to_clipboard(text, valid=lambda: True):
         # Qt cannot own a Wayland selection without a focused surface. The
         # XWayland connection keeps the copy silent and does not take focus.
         environment['QT_QPA_PLATFORM'] = 'xcb'
+    return _hold_clipboard([helper, '--notify-ready'], payload, environment, valid)
+
+
+def _hold_clipboard(arguments, payload, environment, valid):
     try:
         # A regular anonymous file avoids blocking on a full stdin pipe while
         # Qt initializes. Readiness still has a strict deadline.
         with tempfile.TemporaryFile() as content:
             content.write(payload)
             content.seek(0)
-            owner = subprocess.Popen([helper, '--notify-ready'],
+            owner = subprocess.Popen(arguments,
                                      stdin=content, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, env=environment)
     except OSError:
@@ -523,6 +533,7 @@ class Job:
             self.provider = 'local'
         self.local_model = request.get('model', self.config.get('local_voice_model', 'wetype'))
         self.capture = None
+        self.overlay = None
         self.capture_backend = ''
         self.reader = None
         self.backend = None
@@ -545,6 +556,41 @@ class Job:
         self.timing = {}
         self.last_level = 0
         self.chunks = queue.Queue(maxsize=6000 if self.provider == 'local' and self.local_model != 'wetype' else 500)
+
+    def start_overlay(self):
+        if (not self.session or self.request.get('source') == 'pad' or
+                self.request.get('file') or not self.config.get('voice_show_overlay', False)):
+            return
+        try:
+            overlay = subprocess.Popen(
+                [str(Path(__file__).with_name('wetypex-voice-indicator'))],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, bufsize=0,
+                env=dict(os.environ, QT_IM_MODULE='none'))
+        except OSError:
+            return
+        with self.owner.condition:
+            self.overlay = overlay
+            try:
+                os.set_blocking(overlay.stdin.fileno(), False)
+            except OSError:
+                overlay.stdin.close()
+            if self.cancelled or self.done.is_set():
+                overlay.stdin.close()
+
+    def update_overlay(self, state, level):
+        # 只传递阶段和音量。浮窗卡顿、退出或未安装时不影响录音和上屏。
+        if not self.overlay or self.overlay.stdin.closed:
+            return
+        if state not in ('recording', 'recognizing', 'polishing'):
+            self.overlay.stdin.close()
+            return
+        try:
+            os.write(self.overlay.stdin.fileno(), f'level\t{state}\t{level}\n'.encode())
+        except BlockingIOError:
+            pass
+        except OSError:
+            self.overlay.stdin.close()
 
     def stop_capture(self):
         if self.stopped_at is None:
@@ -579,6 +625,7 @@ class Job:
 
     def cancel(self):
         self.cancelled = True
+        self.update_overlay('cancelled', 0)
         self.stop_capture()
         if self.backend and self.provider == 'local' and self.backend.process.poll() is None:
             # Kill the isolated decoder rather than queue cancellation behind
@@ -664,6 +711,7 @@ class Job:
             else:
                 self.capture_backend, command = microphone_command(self.config)
                 self.capture = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=recording_log)
+                self.start_overlay()
             self.timing['capture_started_ms'] = round((time.monotonic() - self.since) * 1000)
             self.timing['capture_from_key_ms'] = round((time.monotonic() - self.requested) * 1000)
             self.owner.publish(self, 'recording', self.text)
@@ -708,6 +756,14 @@ class Job:
             self.owner.fail(self, str(error))
         finally:
             self.stop_capture()
+            if self.overlay:
+                with self.owner.condition:
+                    self.overlay.stdin.close()
+                try:
+                    self.overlay.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    self.overlay.kill()
+                    self.overlay.wait()
             if self.capture:
                 try:
                     self.capture.wait(timeout=1)
@@ -783,6 +839,7 @@ class Service:
             self.last_native_activity = self.last_activity
             if job.session:
                 atomic_json(STATE / 'voice-inbox.json', self.latest)
+                job.update_overlay(state, extra.get('level', 0))
             self.condition.notify_all()
 
     def get_backend(self, job):

@@ -439,6 +439,23 @@ def _local_clipboard_silently(environment):
 
 def local_clipboard(environment):
     """Return the one native clipboard item, not independent text/image slots."""
+    if environment.get("WAYLAND_DISPLAY"):
+        result = clipboard_command([clipboard_helper, "--wayland-read"], environment)
+        if result is None:
+            return None
+        if result.returncode == 1 and not result.stdout:
+            return "empty", b"", hashlib.sha256(b"").hexdigest(), "wayland"
+        if result.returncode == 0:
+            kind, _, data = result.stdout.partition(b"\n")
+            if kind == b"image" and 0 < len(data) <= _MAX_IMAGE_BYTES:
+                return "image", data, hashlib.sha256(data).hexdigest(), "wayland"
+            if kind == b"text":
+                item = _text_clipboard_item(data)
+                return (*item, "wayland") if item else None
+            return None
+        # 只有缺少协议或未构建原生支持才尝试其他通道。
+        if result.returncode != 3:
+            return None
     if surface_required(environment):
         # wl-clipboard would pop a window and steal focus on every poll, which
         # cancels an in-progress composition. Read through XWayland instead.
@@ -476,11 +493,8 @@ def local_clipboard(environment):
                 arguments += ["--type", utf8_type]
             result = clipboard_command(arguments, environment)
             if result and result.returncode == 0:
-                if not result.stdout:
-                    return "empty", b"", hashlib.sha256(b"").hexdigest()
                 return _text_clipboard_item(result.stdout)
-            return None
-        return "empty", b"", hashlib.sha256(b"").hexdigest()
+        return None
 
     # A native pasteboard contains one logical item even if it advertises
     # several representations. Prefer its image representation, like the
@@ -519,14 +533,15 @@ def set_remote_clipboard(kind, content, environment, expected=None):
     # Decoding or normalizing a remote image can take time. Do not overwrite a
     # local copy that happened since the baseline was read, or after a read
     # failure. Keep the remote cursor unchanged so the next poll can retry.
-    if expected is not None and not clipboard_matches(expected, environment):
+    native = expected is not None and expected[3:] == ("wayland",)
+    if not native and expected is not None and not clipboard_matches(expected, environment):
         return False
-    needs_surface = surface_required(environment)
+    needs_surface = not native and surface_required(environment)
     if needs_surface:
         environment = _x11_environment(environment)
         if environment is None:
             return False
-    if wl_copy and not needs_surface:
+    if wl_copy and not needs_surface and not native:
         mime = "image/png" if kind == "image" else "text/plain;charset=utf-8"
         try:
             result = subprocess.run([wl_copy, "--type", mime], input=content,
@@ -542,11 +557,16 @@ def set_remote_clipboard(kind, content, environment, expected=None):
     owner = None
     try:
         arguments = [clipboard_helper, "--notify-ready"]
+        if native:
+            arguments[1:1] = ["--wayland-copy", "--verify"]
         if kind == "image":
             arguments.append("--image")
         # A file avoids blocking the daemon while writing a large image to
         # a helper that failed to initialize its display connection.
         with tempfile.TemporaryFile() as payload:
+            if native:
+                # 在同一条 data-control 连接复核本地快照，再接管剪贴板。
+                payload.write(f"{expected[0]} {expected[2]}\n".encode("ascii"))
             payload.write(content)
             payload.seek(0)
             owner = subprocess.Popen(
@@ -582,6 +602,7 @@ for obsolete in (state_dir / "clipboard-inbox.json",
 
 while True:
     helper_environment = os.environ.copy()
+    helper_environment.pop("WAYLAND_SOCKET", None)
     helper_environment["QT_IM_MODULE"] = "none"
     # wl-paste may create a visible temporary toplevel on compositors without
     # data-control support (notably GNOME/Mutter). Do not touch the system

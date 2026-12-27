@@ -173,14 +173,14 @@ cmake --build build --parallel
 sudo cmake --install build
 ```
 
-构建要求 CMake 3.16+、Clang、C++17 编译器、Python 3.8+、Rust 1.73+（只用于构建原生离线解码器，无 Cargo 依赖）以及 Fcitx5、LibIME、Qt 5.12+ 或 Qt6、json-c、Boost、OpenSSL、Wayland 客户端库等开发包；Fcitx5 插件在新版 Fcitx SDK 下以 C++20 编译。ARM64 的私有 libc++ 需要 CMake 3.20+ 和 Clang 16+。本地语音繁体输出需安装运行时工具 `opencc`。
+构建要求 CMake 3.16+、Clang、C++17 编译器、Python 3.8+、Rust 1.73+（只用于构建原生离线解码器，无 Cargo 依赖）以及 Fcitx5、LibIME、Qt 5.12+ 或 Qt6、json-c、Boost、OpenSSL、Wayland 客户端库等开发包。构建环境提供 `wayland-scanner` 时会启用原生 data-control 剪贴板支持。Fcitx5 插件在新版 Fcitx SDK 下以 C++20 编译。ARM64 的私有 libc++ 需要 CMake 3.20+ 和 Clang 16+。本地语音繁体输出需安装运行时工具 `opencc`。
 
 常用 CMake 选项：
 
 | 选项 | 取值 | 说明 |
 | --- | --- | --- |
 | `WETYPE_QT_VERSION` | `AUTO`（默认）、`5`、`6` | 选择界面工具链。`AUTO` 优先使用完整的 Qt6 开发环境，否则使用 Qt 5.12+。 |
-| `WETYPE_LAYER_SHELL` | `AUTO`（默认）、`ON`、`OFF` | Wayland V 快捷栏是否使用 LayerShellQt。`ON` 在缺少 SDK 时报错。 |
+| `WETYPE_LAYER_SHELL` | `AUTO`（默认）、`ON`、`OFF` | Wayland V 快捷栏和语音悬浮窗是否使用 LayerShellQt。`ON` 在缺少 SDK 时报错。 |
 | `WETYPE_BUNDLED_CURL` | `ON`（默认）、`OFF` | 默认静态链接固定版本、支持 WS/WSS 的 libcurl。`OFF` 改用系统 libcurl 8.9+，且该构建必须启用 WebSocket。 |
 
 插件和 Qt 配置插件安装到发行版的 Fcitx5 插件目录（`FCITX_INSTALL_ADDONDIR`），私有引擎宿主位于 `<prefix>/lib/fcitx5-wetypex`。软件包构建流程见[发行与打包](distribution.md)。

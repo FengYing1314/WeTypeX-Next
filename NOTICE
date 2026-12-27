@@ -6,6 +6,8 @@ WeTypeX-Next 由社区独立维护，基于 panxuc 创建的 WeTypeX（https://g
 
 “微信”“微信输入法”、相关名称、图形、程序、模型、词典、网络服务与其他素材的权利归腾讯及其关联权利人所有。WeTypeX 名称与带 Tux 的应用图标用于区分本项目和官方产品。
 
+Wayland 剪贴板使用 ext-data-control-v1 与 wlr-data-control-unstable-v1 协议。Simon Ser、Ivan Molodetskikh、Neal Gompa 的署名及许可见 data/wayland 中的协议文件，构建原生支持时随包安装。
+
 libkqueue 由其上游作者提供并使用上游许可证。打包时会将许可证安装到 `/usr/share/licenses/fcitx5-wetypex/`。
 
 离线语音解码器改编自 Gloridust/WowType 的 wtlocal（原始实现来自 J3n5en/voicekey），采用 WowType 声明的 MIT 许可选项。来源、提交与改动说明安装为 `local-voice-NOTICE.md`，许可安装为 `local-voice-MIT`。离线模型仍属于腾讯资源，不随包分发。本地繁体转换使用 OpenCC；Flatpak 扩展包含 OpenCC 及其许可证，其他发行包依赖系统 OpenCC。

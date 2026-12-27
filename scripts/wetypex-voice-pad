@@ -19,6 +19,7 @@ DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
 STATE = Path(os.environ.get('WETYPE_STATE_DIR', DATA / 'fcitx5-wetypex/state'))
 VOICE = '@CMAKE_INSTALL_FULL_BINDIR@/fcitx5-wetypex-voice'
 OVERLAY = '@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex/wetypex-voice-overlay'
+WAYLAND_OVERLAY = '@WETYPE_WAYLAND_OVERLAY@'
 KEYBOARD = '@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex/wetypex-voice-keyboard'
 
 MOONLIGHT = re.compile(r'(^|[.\s])moonlight(?:-qt)?($|\s)', re.I)
@@ -114,7 +115,7 @@ class Session:
         preview = ' '.join(text[-1000:].split())
         if self.overlay is None or self.overlay.poll() is not None:
             wayland = bool(os.environ.get('WAYLAND_DISPLAY'))
-            executable = OVERLAY + '-wayland' if wayland else OVERLAY
+            executable = WAYLAND_OVERLAY if wayland else OVERLAY
             env = dict(os.environ, QT_QPA_PLATFORM='wayland' if wayland else 'xcb')
             self.overlay = subprocess.Popen([executable], stdin=subprocess.PIPE, env=env)
         elif (state, preview) == self.shown:
@@ -276,7 +277,7 @@ def main():
     if command not in (['trigger'], ['serve']):
         raise RuntimeError('用法: wetypex-voice-pad trigger | serve')
     if os.environ.get('WAYLAND_DISPLAY'):
-        if not os.access(OVERLAY + '-wayland', os.X_OK):
+        if not os.access(WAYLAND_OVERLAY, os.X_OK):
             raise RuntimeError('当前构建缺少 Wayland layer-shell 语音悬浮条')
         if os.environ.get('SWAYSOCK'):
             if not os.access(KEYBOARD, os.X_OK):

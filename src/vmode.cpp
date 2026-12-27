@@ -12,7 +12,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLocalSocket>
-#include <QPluginLoader>
+#include "common/layer_shell.hpp"
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSaveFile>
@@ -31,74 +31,6 @@
 #include <limits>
 #include <sys/file.h>
 #include <unistd.h>
-#ifdef WETYPE_LAYER_SHELL
-#include <LayerShellQt/Window>
-#include <wayland-client.h>
-#endif
-
-#ifdef WETYPE_LAYER_SHELL
-static bool layerShellPluginAvailable() {
-  for (const auto &path : QCoreApplication::libraryPaths()) {
-    const QDir directory(path + "/wayland-shell-integration");
-    for (const auto &file : directory.entryList(QDir::Files)) {
-      QPluginLoader plugin(directory.filePath(file));
-      const auto keys = plugin.metaData()
-                            .value("MetaData")
-                            .toObject()
-                            .value("Keys")
-                            .toArray();
-      for (const auto &key : keys)
-        if (key.toString() == "layer-shell" && plugin.load())
-          return true;
-    }
-  }
-  return false;
-}
-#endif
-
-static bool prepareLayerShell() {
-  const auto platform = qgetenv("QT_QPA_PLATFORM");
-  const bool wayland =
-      platform.startsWith("wayland") ||
-      (platform.isEmpty() &&
-       (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY") ||
-        qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland"));
-  if (!wayland)
-    return false;
-#ifdef WETYPE_LAYER_SHELL
-  // Probe before selecting the Qt shell plugin: unsupported compositors must
-  // not be forced to use layer-shell (e.g. GNOME's xdg-shell-only sessions).
-  if (layerShellPluginAvailable()) {
-    if (auto *display = wl_display_connect(nullptr)) {
-      bool supported = false;
-      auto *registry = wl_display_get_registry(display);
-      static const wl_registry_listener listener{
-          [](void *data, wl_registry *, uint32_t, const char *name, uint32_t) {
-            if (QByteArray(name) == "zwlr_layer_shell_v1")
-              *static_cast<bool *>(data) = true;
-          },
-          [](void *, wl_registry *, uint32_t) {}};
-      wl_registry_add_listener(registry, &listener, &supported);
-      const bool ready = wl_display_roundtrip(display) >= 0;
-      wl_registry_destroy(registry);
-      wl_display_disconnect(display);
-      if (ready && supported) {
-        qputenv("QT_WAYLAND_SHELL_INTEGRATION", "layer-shell");
-        if (platform.isEmpty())
-          qputenv("QT_QPA_PLATFORM", "wayland");
-        return true;
-      }
-    }
-  } else {
-    std::fputs("WeTypeX: layer-shell Qt runtime plugin is not installed.\n",
-               stderr);
-  }
-#endif
-  std::fputs("WeTypeX: layer-shell unavailable; using the Fcitx tools menu.\n",
-             stderr);
-  return false;
-}
-
 static QString stateDir() {
   const auto override = qEnvironmentVariable("WETYPE_STATE_DIR");
   return override.isEmpty() ? QStandardPaths::writableLocation(
@@ -365,17 +297,14 @@ static QPushButton *menuButton(const QString &title, const QString &icon) {
   return button;
 }
 int main(int argc, char **argv) {
-  const bool layerShell = prepareLayerShell();
-  const auto platform = qgetenv("QT_QPA_PLATFORM");
-  const bool wayland =
-      platform.startsWith("wayland") ||
-      (platform.isEmpty() &&
-       (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY") ||
-        qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland"));
+  const bool layerShell = wetype::prepareLayerShell();
   // Tell the input-method plugin to use its own candidate surface. Never map
   // an ordinary Wayland toplevel that could steal the original client's focus.
-  if (wayland && !layerShell)
+  if (wetype::waylandSession() && !layerShell) {
+    std::fputs("WeTypeX: layer-shell unavailable; using the Fcitx tools menu.\n",
+               stderr);
     return 69;
+  }
   wetype::initializeHighDpi();
   QApplication app(argc, argv);
   app.setApplicationName("fcitx5-wetypex-vmode");

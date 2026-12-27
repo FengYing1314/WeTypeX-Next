@@ -1,4 +1,6 @@
+#include "wayland_clipboard.hpp"
 #include <QBuffer>
+#include <QMimeData>
 #include <QClipboard>
 #include <QFile>
 #include <QGuiApplication>
@@ -56,10 +58,77 @@ static QImage decodeClipboardImage(const QByteArray &bytes) {
   return reader.read();
 }
 
+#ifdef WETYPE_DATA_CONTROL
+static bool validClipboardData(const QByteArray &bytes, bool image) {
+  if (bytes.isEmpty())
+    return false;
+  if (image)
+    return bytes.startsWith("\x89PNG\r\n\x1a\n") && !decodeClipboardImage(bytes).isNull();
+  return !bytes.contains('\0') &&
+         QString::fromUtf8(bytes.constData(), bytes.size()).toUtf8() == bytes;
+}
+
+static int readSelection() {
+  QByteArray kind, payload;
+  const auto result = readWaylandClipboard(kind, payload);
+  if (result != ClipboardResult::Ok)
+    return int(result);
+  if (!validClipboardData(payload, kind == "image"))
+    return int(ClipboardResult::Error);
+  QFile output;
+  kind.append('\n');
+  return output.open(stdout, QIODevice::WriteOnly) &&
+                 output.write(kind) == kind.size() &&
+                 output.write(payload) == payload.size() && output.flush()
+             ? 0 : int(ClipboardResult::Error);
+}
+
+static int copySelection(int argc, char **argv) {
+  bool image = false, notify = false, verify = false;
+  for (int i = 2; i < argc; ++i) {
+    if (!std::strcmp(argv[i], "--image"))
+      image = true;
+    else if (!std::strcmp(argv[i], "--notify-ready"))
+      notify = true;
+    else if (!std::strcmp(argv[i], "--verify"))
+      verify = true;
+    else
+      return int(ClipboardResult::Error);
+  }
+  QFile input;
+  if (!input.open(stdin, QIODevice::ReadOnly))
+    return int(ClipboardResult::Error);
+  QByteArray expected;
+  if (verify) {
+    expected = input.readLine(96);
+    if (!expected.endsWith('\n') || expected.size() < 66)
+      return int(ClipboardResult::Error);
+    expected.chop(1);
+  }
+  const int limit = image ? 8388608 : 65536;
+  const auto payload = input.read(limit + 1);
+  if (input.error() != QFile::NoError || payload.size() > limit ||
+      !validClipboardData(payload, image))
+    return int(ClipboardResult::Error);
+  return int(copyWaylandClipboard(payload, image, expected, notify));
+}
+#endif
+
 int main(int argc, char **argv) {
+  qunsetenv("WAYLAND_SOCKET");
   // Query only the registry, before Qt can initialize a clipboard or surface.
   if (argc == 2 && std::strcmp(argv[1], "--wayland-clipboard-protocols") == 0)
     return clipboardProtocols();
+#ifdef WETYPE_DATA_CONTROL
+  if (argc == 2 && !std::strcmp(argv[1], "--wayland-read"))
+    return readSelection();
+  if (argc >= 2 && !std::strcmp(argv[1], "--wayland-copy"))
+    return copySelection(argc, argv);
+#else
+  if (argc >= 2 && (!std::strcmp(argv[1], "--wayland-read") ||
+                    !std::strcmp(argv[1], "--wayland-copy")))
+    return int(ClipboardResult::Unavailable);
+#endif
   QGuiApplication app(argc, argv);
   const QStringList arguments = app.arguments();
   if (arguments.contains("--read-text")) {
@@ -71,7 +140,9 @@ int main(int argc, char **argv) {
           output.open(stdout, QIODevice::WriteOnly) &&
           output.write(text) == text.size())
         result = 0;
-      else if (text.size() > 65536)
+      else if (!text.isEmpty() ||
+               (QGuiApplication::clipboard()->mimeData() &&
+                !QGuiApplication::clipboard()->mimeData()->formats().isEmpty()))
         result = 2;
       app.exit();
     });

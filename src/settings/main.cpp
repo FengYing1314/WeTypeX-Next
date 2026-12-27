@@ -3,6 +3,7 @@
 #include "../common/qt_helpers.hpp"
 #include "original_windows.hpp"
 #include <fcitxqtkeysequencewidget.h>
+#include "local_dictionary_editor.hpp"
 
 #include <QApplication>
 #include <QButtonGroup>
@@ -1594,6 +1595,11 @@ int main(int argc, char **argv) {
                                settings.value("voice_show_panel"), true),
                            true, "voice_show_panel"),
                     74),
+                row("显示语音悬浮窗",
+                    "录音时显示音量、时长和识别进度。Wayland 需要桌面支持 layer-shell。",
+                    toggle(wetype::settingBool(settings.value("voice_show_overlay"), false),
+                           true, "voice_show_overlay"),
+                    74),
                 row("在输入框预览语音",
                     "输入框出现重复文字或光标跳动时可关闭。最终文本仍会一次上屏。",
                     toggle(wetype::settingBool(
@@ -1607,7 +1613,9 @@ int main(int argc, char **argv) {
 
   auto phrases = page("", false);
   phrases.widget->layout()->setContentsMargins(20, 0, 22, 0);
-  auto *phraseTabs = segments({"常用语", "剪贴板"});
+  auto *phraseTabs = segments({"常用语", "剪贴板", "本地词库"});
+  phraseTabs->setFixedWidth(310);
+  phraseTabs->setStyleSheet("QTabBar::tab{min-width:90px;}");
   auto *tabRow = new QHBoxLayout;
   tabRow->addStretch();
   tabRow->addWidget(phraseTabs);
@@ -1740,6 +1748,7 @@ int main(int argc, char **argv) {
              true, "clipboard_enabled"))}));
   clipboardLayout->addStretch();
   phraseStack->addWidget(clipboard);
+  phraseStack->addWidget(new wetype::LocalDictionaryEditor(configDir()));
   phrases.body->addWidget(phraseStack, 1);
   QObject::connect(phraseTabs, &QTabBar::currentChanged, phraseStack,
                    &QStackedWidget::setCurrentIndex);

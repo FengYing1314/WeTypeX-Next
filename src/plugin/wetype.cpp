@@ -4,6 +4,7 @@
 #include "config.hpp"
 #include "address_composition.hpp"
 #include "english_dictionary.hpp"
+#include "../common/local_dictionary.hpp"
 #include "wechat_emoji.hpp"
 #include <algorithm>
 #include <array>
@@ -368,6 +369,7 @@ struct State : InputContextProperty {
   uint64_t candidateFetch = 0;
   int pendingCandidateRow = -1;
   wire::Json candidates, cloudFlags;
+  wetype::LocalCandidates local;
   std::string preedit;
   std::string englishWord;
   int englishCandidateCursor = 0;
@@ -446,6 +448,7 @@ static void clearDisplayState(State *state) {
   state->candidateFetch = 0;
   state->pendingCandidateRow = -1;
   state->candidates.reset();
+  state->local = {};
   state->cloudFlags.reset();
   state->displayPreedit.clear();
   state->displayCursor = 0;
@@ -511,6 +514,17 @@ public:
   Word(WeType *e, std::string text, unsigned index, uint64_t revision)
       : CandidateWord(Text(text)), engine_(e), index_(index),
         revision_(revision) {}
+  void select(InputContext *ic) const override;
+};
+class LocalWord final : public CandidateWord {
+  WeType *engine_;
+  std::string term_;
+  uint64_t revision_, epoch_, session_;
+
+public:
+  LocalWord(WeType *engine, std::string display, std::string term, const State &s)
+      : CandidateWord(Text(display)), engine_(engine), term_(std::move(term)),
+        revision_(s.revision), epoch_(s.epoch), session_(s.id) {}
   void select(InputContext *ic) const override;
 };
 class EnglishCompletionWord : public CandidateWord {
@@ -1264,6 +1278,7 @@ class WeType : public InputMethodEngineV2 {
     comparable.voice.mutableValue()->provider.setValue(*before.voice->provider);
     comparable.voice.mutableValue()->localModel.setValue(*before.voice->localModel);
     comparable.voice.mutableValue()->showPanel.setValue(*before.voice->showPanel);
+    comparable.voice.mutableValue()->showOverlay.setValue(*before.voice->showOverlay);
     comparable.voice.mutableValue()->inlinePreedit.setValue(
         *before.voice->inlinePreedit);
     return comparable == before;
@@ -1284,6 +1299,41 @@ class WeType : public InputMethodEngineV2 {
       }
   }
   std::optional<wetype::EnglishDictionary> englishDictionary_;
+  wetype::LocalDictionary localDictionary_;
+  std::optional<std::filesystem::file_time_type> dictionaryStamp_;
+
+  void reloadLocalDictionary() {
+    const auto path = configPath().parent_path() / wetype::LocalDictionary::filename;
+    std::error_code error;
+    const auto stamp = std::filesystem::last_write_time(path, error);
+    if (error) {
+      dictionaryStamp_.reset();
+      localDictionary_ = {};
+      return;
+    }
+    if (dictionaryStamp_ == stamp)
+      return;
+    localDictionary_ = {};
+    if (!std::filesystem::is_regular_file(path, error))
+      return;
+    const auto size = std::filesystem::file_size(path, error);
+    if (error || size > wetype::LocalDictionary::maxBytes)
+      return;
+    std::ifstream input(path);
+    std::string text(size, '\0');
+    if (!input.read(text.data(), size) || input.peek() != EOF ||
+        localDictionary_.parse(text))
+      localDictionary_ = {};
+    dictionaryStamp_ = stamp;
+  }
+
+  const wetype::LocalDictionary::Words *localMatches(const State *s) const {
+    if (s->english || s->vMode || s->vMenu != VMenu::None || s->editableBegin ||
+        s->preedit.empty() || *config_.input->mode != wetype_config::InputMode::Pinyin)
+      return nullptr;
+    return localDictionary_.lookup(s->preedit);
+  }
+
   std::filesystem::path stateDirectory() const {
     const char *state = getenv("WETYPE_STATE_DIR"),
                *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
@@ -1858,6 +1908,7 @@ class WeType : public InputMethodEngineV2 {
       auto *value = wire::get(j.get(), name);
       return value ? bool(json_object_get_boolean(value)) : fallback;
     };
+    reloadLocalDictionary();
     pageSize_ = std::clamp(int(wire::number(j.get(), "page_size", 5)), 3, 9);
     vertical_ = json_object_get_boolean(wire::get(j.get(), "vertical"));
     const bool previousPunctuation = chinesePunctuation_;
@@ -2017,6 +2068,7 @@ class WeType : public InputMethodEngineV2 {
     voice->copyToClipboard.setValue(
         boolSetting("voice_copy_to_clipboard", true));
     voice->showPanel.setValue(boolSetting("voice_show_panel", true));
+    voice->showOverlay.setValue(boolSetting("voice_show_overlay", false));
     voice->inlinePreedit.setValue(boolSetting("voice_inline_preedit", true));
     auto stringSetting = [&](const char *name, const char *fallback) {
       auto value = wire::str(j.get(), name);
@@ -2093,7 +2145,7 @@ class WeType : public InputMethodEngineV2 {
                             "theme_mode", "chinese_punctuation",
                             "remember_punctuation", "voice_provider",
                             "local_voice_model", "voice_show_panel",
-                            "voice_inline_preedit"})
+                            "voice_inline_preedit", "voice_show_overlay"})
       if (j && json_object_is_type(j.get(), json_type_object))
         json_object_object_del(j.get(), key);
     engineSettings_ = std::move(j);
@@ -2200,6 +2252,7 @@ class WeType : public InputMethodEngineV2 {
     wire::put(json.get(), "voice_copy_to_clipboard",
               bool(*voice.copyToClipboard));
     wire::put(json.get(), "voice_show_panel", bool(*voice.showPanel));
+    wire::put(json.get(), "voice_show_overlay", bool(*voice.showOverlay));
     wire::put(json.get(), "voice_inline_preedit", bool(*voice.inlinePreedit));
     wire::put(json.get(), "voice_launch_key",
               Key::keyListToString(*voice.launchKey));
@@ -4012,13 +4065,20 @@ class WeType : public InputMethodEngineV2 {
         wire::number(j.get(), "candidate_total",
                      int64_t(candidateArraySize(s->candidates.get()))),
         0, INT_MAX - int(std::size(kVTools)));
+    s->local.merge(localMatches(s), int(candidateArraySize(s->candidates.get())),
+                   [&](int i) -> std::string_view {
+      auto *candidate = json_object_array_get_idx(s->candidates.get(), i);
+      if (!json_object_is_type(candidate, json_type_string))
+        return {};
+      return {json_object_get_string(candidate), size_t(json_object_get_string_len(candidate))};
+    });
     if (s->pendingCandidateRow >= 0) {
       const int target = s->pendingCandidateRow * pageSize_;
       if (target < candidateDisplayCount(s)) {
         s->candidateCursor = target;
         s->candidatePage = s->pendingCandidateRow;
         s->pendingCandidateRow = -1;
-      } else if (target >= s->candidateTotal + vToolCount(s)) {
+      } else if (target >= candidateDisplayTotal(s)) {
         s->pendingCandidateRow = -1;
       }
     }
@@ -4049,11 +4109,15 @@ class WeType : public InputMethodEngineV2 {
       s->candidateFetch = s->seq;
   }
 
+  int candidateDisplayTotal(const State *s) const {
+    return s->local.displayCount(s->candidateTotal) + vToolCount(s);
+  }
   int candidateDisplayCount(const State *s) const {
-    const int loaded = int(candidateArraySize(s->candidates.get())) + vToolCount(s);
+    const int loaded = s->local.displayCount(int(candidateArraySize(s->candidates.get()))) +
+                       vToolCount(s);
     // An incomplete row at a transport boundary will be completed by the
     // next batch. A short final row is shown only at the actual end.
-    return loaded >= pageSize_ && loaded < s->candidateTotal + vToolCount(s)
+    return loaded >= pageSize_ && loaded < candidateDisplayTotal(s)
                ? loaded - loaded % pageSize_ : loaded;
   }
 
@@ -4088,7 +4152,7 @@ class WeType : public InputMethodEngineV2 {
     s->candidateGrid = s->candidateGrid && (nativeCount || tools) &&
                        canExpandCandidates(ic, s);
     const int loaded = s->candidateGrid ? candidateDisplayCount(s)
-                                        : std::min(50, nativeCount) + tools;
+                                        : s->local.displayCount(std::min(50, nativeCount)) + tools;
     if (s->candidateGrid) {
       s->candidateCursor = std::clamp(s->candidateCursor, 0, std::max(0, loaded - 1));
       s->candidatePage = s->candidateCursor / pageSize_;
@@ -4136,7 +4200,13 @@ class WeType : public InputMethodEngineV2 {
                                   s->revision, s->epoch, s->id);
           continue;
         }
-        const size_t i = slot < toolsStart ? slot : slot - tools;
+        if (s->local.isLocal(slot)) {
+          const auto &term = s->local.words[slot - 1];
+          display += candidatePreview(term, previewColumns);
+          list->append<LocalWord>(this, std::move(display), term, *s);
+          continue;
+        }
+        const size_t i = s->local.nativeIndex(slot < toolsStart ? slot : slot - tools);
         auto *v = json_object_array_get_idx(candidates, i);
         if (!json_object_is_type(v, json_type_string) || !json_object_get_string_len(v))
           continue;
@@ -4726,6 +4796,27 @@ public:
     // the candidate list leaves a preedit-only floating popup that jumps/flashes
     // on Wayland compositors before disappearing.
   }
+  bool commitWithoutLearning(InputContext *ic, State *s, std::string text) {
+    if (!send(ic, "reset"))
+      return false;
+    s->preedit.clear();
+    s->cursor = 0;
+    clearDisplayState(s);
+    ic->inputPanel().setCandidateList(nullptr);
+    commitText(ic, text);
+    panel(ic, s);
+    return true;
+  }
+  void selectLocal(InputContext *ic, const std::string &term, uint64_t revision,
+                   uint64_t epoch, uint64_t session) {
+    auto *s = state(ic);
+    if (!s->active || !ic->hasFocus() || s->selectionPending ||
+        s->inputSeq > s->applied || s->epoch != epoch || s->id != session ||
+        s->revision != revision || ic->capabilityFlags().test(CapabilityFlag::Password) ||
+        std::find(s->local.words.begin(), s->local.words.end(), term) == s->local.words.end())
+      return;
+    commitWithoutLearning(ic, s, term);
+  }
   bool commitCandidateEdge(InputContext *ic, State *s, bool last) {
     auto *candidates = s->candidates.get();
     if (!candidates || !json_object_is_type(candidates, json_type_array) ||
@@ -4739,13 +4830,18 @@ public:
       if (index >= start)
         index -= vToolCount(s);
     }
-    if (size_t(index) >= candidateArraySize(candidates))
-      return false;
-    auto *word = json_object_array_get_idx(candidates, index);
-    if (!json_object_is_type(word, json_type_string))
-      return false;
-    const std::string text(json_object_get_string(word),
-                           json_object_get_string_len(word));
+    std::string text;
+    if (s->local.isLocal(index)) {
+      text = s->local.words[index - 1];
+    } else {
+      index = s->local.nativeIndex(index);
+      if (size_t(index) >= candidateArraySize(candidates))
+        return false;
+      auto *word = json_object_array_get_idx(candidates, index);
+      if (!json_object_is_type(word, json_type_string))
+        return false;
+      text.assign(json_object_get_string(word), json_object_get_string_len(word));
+    }
     const auto length = utf8::lengthValidated(text);
     if (length == utf8::INVALID_LENGTH || length < 2)
       return false;
@@ -4756,15 +4852,7 @@ public:
     // Resetting avoids teaching the core a whole word the user did not enter.
     auto commit = s->preedit.substr(0, std::min(s->editableBegin, s->preedit.size()));
     commit += utf8::UCS4ToUTF8(character);
-    if (!send(ic, "reset"))
-      return false;
-    s->preedit.clear();
-    s->cursor = 0;
-    clearDisplayState(s);
-    ic->inputPanel().setCandidateList(nullptr);
-    commitText(ic, commit);
-    panel(ic, s);
-    return true;
+    return commitWithoutLearning(ic, s, std::move(commit));
   }
   // Decisions based on the visible list must wait for the most recent
   // spelling. Queue following presses and releases behind this event too.
@@ -4795,7 +4883,7 @@ public:
     // before its candidates arrive. The backend resolves the queued index
     // after processing those letters.
     if (s->inputSeq > s->applied) {
-      if (doubleVTools(s) && currentKeyEvent_) {
+      if ((doubleVTools(s) || localMatches(s)) && currentKeyEvent_) {
         const auto &event = *currentKeyEvent_;
         s->deferredKeys.push_back({event.rawKey(), event.isRelease(), event.time(),
                                   replayingForwarded_});
@@ -5661,7 +5749,7 @@ public:
       }
       list = dynamic_cast<CommonCandidateList *>(ic->inputPanel().candidateList().get());
     }
-    const int gridTotal = s->candidateTotal + vToolCount(s);
+    const int gridTotal = candidateDisplayTotal(s);
     const bool previousRow = pageUp || (s->candidateGrid && previousCandidate);
     const bool nextRow = pageDown || (s->candidateGrid && nextCandidate);
     const bool horizontalGridMovement = !commandModifiers &&
@@ -6014,6 +6102,9 @@ public:
 };
 void Word::select(InputContext *ic) const {
   engine_->select(ic, index_, revision_);
+}
+void LocalWord::select(InputContext *ic) const {
+  engine_->selectLocal(ic, term_, revision_, epoch_, session_);
 }
 void EnglishCompletionWord::select(InputContext *ic) const {
   select(ic, false);

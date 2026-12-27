@@ -128,6 +128,7 @@ FCITX_CONFIGURATION(
     Option<bool> copyToClipboard{this, "CopyToClipboard",
                                  "识别后复制到剪贴板", true};
     Option<bool> showPanel{this, "ShowPanel", "显示语音状态面板", true};
+    Option<bool> showOverlay{this, "ShowOverlay", "显示语音悬浮窗", false};
     Option<bool> inlinePreedit{this, "InlinePreedit", "在输入框预览语音",
                                true};)
 

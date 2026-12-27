@@ -61,6 +61,8 @@ fcitx5-wetypex-voice model install --model xasr --accept-upstream-license
 
 中间结果只用于预览。输入框内会合并换行并跳过重复草稿，最终文本保留原有分段，只提交一次。遇到重复文字或光标跳动时，可关闭“语音输入 → 在输入框预览语音”（`voice_inline_preedit`），保留状态面板。显示位置遵循外观中的“拼音显示位置”，输入框不支持内嵌预编辑时使用 Fcitx 候选面板。启动语音前若有未完成的拼音，会先按原始拼写提交。
 
+需要在屏幕底部查看录音时长、音量和识别进度时，开启“显示语音悬浮窗”。默认关闭。悬浮窗只接收状态和音量，不接收听写内容。它与输入框预览、Fcitx 状态面板独立。Wayland 需要 LayerShellQt 和桌面支持 layer-shell，缺少支持时跳过悬浮窗。文件转写和[桌面快捷键语音](voice-shortcut.md)不会额外启动悬浮窗。
+
 外部状态栏或悬浮窗可读取 `state/voice-inbox.json`，也可用 `fcitx5-wetypex-voice status` 查看进度。在“语音输入 → 显示语音状态面板”（字段 `voice_show_panel`，默认开启）关闭 Fcitx 候选框中的语音进度和非内嵌预编辑后，输入框内嵌预编辑、快捷键、上屏与剪贴板复制照常工作。麦克风、模型或语音服务出错时，Fcitx 仍会显示错误提示。
 
 在“语音输入”或“快捷键”页面点击按键区域，再按想使用的快捷键即可修改，也支持单独的右 Alt。两个页面会同步显示；“清空”解除绑定，“默认”恢复上表中的原版快捷键。录入时按 Esc 取消。
@@ -74,7 +76,7 @@ fcitx5-wetypex-voice model install --model xasr --accept-upstream-license
 - 中间结果、失焦或取消的会话、过期结果和文件转写不会复制。
 - 复制失败不影响正常提交。
 - 开启跨设备剪贴板同步时，这份内容也会作为一次本地复制参与同步。
-- Wayland 下先核对 data-control 协议与 `wl-copy` 版本，无法静默复制时尝试 XWayland 剪贴板助手；没有可用通道时跳过复制，不创建窗口或抢焦点。
+- Wayland 下优先使用原生 data-control 协议，再尝试兼容的 `wl-copy` 和 XWayland 剪贴板助手。没有可用通道时跳过复制，避免抢焦点。
 
 ## 麦克风与音频服务
 

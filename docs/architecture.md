@@ -26,7 +26,7 @@ WeTypeX 把微信输入法 macOS 版的原版 C/C++ 输入核心接入 Fcitx5。
 | `fcitx5-wetypex-voice` | 流式采集音频，管理原版在线或本地离线识别会话并投递结果 |
 | `fcitx5-wetypex-ai`、`fcitx5-wetypex-ai-viewer` | 调用原版 AI 服务并显示问答窗口 |
 | `fcitx5-wetypex-vmode` | V 快捷栏窗口 |
-| `fcitx5-wetypex-clipboard-set` | 剪贴板写入和 Wayland 协议探测助手 |
+| `fcitx5-wetypex-clipboard-set` | 剪贴板读写和 Wayland 协议探测助手 |
 | `fcitx5-wetypex-settings` | 独立设置窗口，与 Fcitx5 配置页共用配置 |
 | `libwetypexconfig.so` | Fcitx5 Qt 配置页中的完整设置、账号与同步入口 |
 | `fcitx5-wetypex-setup` | 准备、检查、更新、回退和清理原版运行时 |
@@ -94,7 +94,7 @@ x86-64 原版核心的硬件 AES 路径需要 AVX 和 AES-NI；缺少 AES-NI 时
 
 同步守护进程只在设备组的剪贴板同步开关开启时读写剪贴板，启用时先记录现有内容。远端消息只有在版本更新、来自其他设备且尚未过期时才写入。下载完成后，守护进程会再次读取本地剪贴板，避免覆盖下载期间复制的新内容。本机发送成功后也会推进同一版本游标。持久化的设备组状态只保存同步所需的状态数据。
 
-Wayland 下，同步守护进程先通过剪贴板助手查询合成器公布的 data-control 协议，并核对 `wl-paste`/`wl-copy` 的版本。两者兼容时使用原生 Wayland，否则通过 Qt/XWayland 以无窗口方式读写，避免临时窗口抢走焦点。X11 使用 Qt 剪贴板。
+Wayland 下优先通过原生 ext/wlr data-control 交换内容。在同一条连接上复核本地快照，再写入远端内容。只有明确没有选区才视为空，超限、格式错误或读取中途换主均跳过本次交换。缺少原生支持时依次尝试协议匹配的 wl-clipboard 和无窗口的 Qt/XWayland。X11 使用 Qt 剪贴板。
 
 ## 语音与 AI
 

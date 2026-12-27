@@ -34,6 +34,12 @@ class ClipboardSyncTests(unittest.TestCase):
         if args[1] == 'send-clipboard':
             self.sent.append(args[3])
             return reply('{"ok":true,"version":3}')
+        if args[1] == '--wayland-read':
+            if self.route == 'native':
+                return reply(b'text\n' + self.data)
+            if self.route == 'invalid':
+                return reply(b'', 2)
+            return reply(b'', 3)
         if args[1] == '--wayland-clipboard-protocols':
             return reply(b'zwlr_data_control_manager_v1\n' if self.route == 'wl' else b'')
         if args[1] == '--version':
@@ -63,7 +69,7 @@ class ClipboardSyncTests(unittest.TestCase):
         return json.loads(self.runtime.read_text())
 
     def test_unreadable_text_preserves_baseline_and_next_copy(self):
-        for route in ('wl', 'xcb', 'qt'):
+        for route in ('native', 'wl', 'xcb', 'qt'):
             with self.subTest(route=route):
                 self.sent.clear()
                 self.runtime.write_text(json.dumps(dict(
@@ -76,6 +82,11 @@ class ClipboardSyncTests(unittest.TestCase):
                 state = self.poll('中文'.encode(), route)
                 self.assertEqual(self.sent, ['中文'])
                 self.assertEqual(state['remote_version'], 3)
+
+    def test_native_read_failure_does_not_fall_back(self):
+        state = self.poll(b'new', 'invalid')
+        self.assertTrue(state['clipboard_baseline_pending'])
+        self.assertEqual(state['remote_version'], 0)
 
     def test_invalid_first_read_cannot_authorize_remote_write(self):
         self.assertTrue(self.poll(b'\0')['clipboard_baseline_pending'])
