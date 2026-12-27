@@ -60,7 +60,7 @@ class VoiceJobs(unittest.TestCase):
                 patch.object(voice, 'FILE_PCM_BYTES', limit):
             job.run()
         self.assertTrue(job.done.is_set())
-        self.assertEqual(self.service.latest['state'], 'final')
+        self.assertEqual(self.service.latest['state'], 'final', self.service.latest.get('error'))
         return self.service.latest
 
     def test_resident_controller_tracks_native_voice_revision(self):
@@ -158,7 +158,7 @@ class VoiceJobs(unittest.TestCase):
         job = self.service.job = voice.Job(self.service, dict(self.request, op='transcribe',
                                                               file=str(audio)))
         job.run()
-        self.assertEqual(self.service.latest['state'], 'final')
+        self.assertEqual(self.service.latest['state'], 'final', self.service.latest.get('error'))
 
     @unittest.skipUnless(shutil.which('ffmpeg'), '没有 FFmpeg')
     def test_real_file_decoder_end_of_stream(self):

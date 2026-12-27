@@ -60,7 +60,7 @@ fcitx5-wetypex-setup --check --transport
 
 安全问题请按[安全策略](SECURITY.md)私密报告，不要提交公开 Issue。
 
-### 隔离输入回归
+## 隔离输入回归
 
 已准备好兼容运行时、安装 Fcitx5 和 Python GObject 绑定的 Linux 开发机可以运行以下检查。使用安装前缀 `/usr` 并启用 AI 和语音构建。暂存目录支持 `lib`、`lib64` 和多架构子目录，无需在系统里预装 WeTypeX。脚本把暂存的插件、后端和工具挂入断网的 Bubblewrap 沙盒，创建临时用户目录和私有 D-Bus 会话。仅只读挂入指定的运行时，不导入现有词库、偏好或身份。设备服务、语音、V 工具栏与 AI 助手使用合成响应，脚本检查 Fcitx 确实加载了暂存插件。测试覆盖候选回复延迟、翻页与取消、六种日期和时间入口、词条逐字提交、敏感输入框和设备开关。已安装 Fcitx Kimpanel 模块时，给以下命令追加 `--kimpanel` 可测试多行面板的分批加载、取消和选词。
 
@@ -70,3 +70,7 @@ DESTDIR="$stage" cmake --install build
 python3 tools/check_input.py --prefix "$stage/usr" \
   --runtime "${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5-wetypex/runtime"
 ~~~
+
+## 语音服务版本
+
+新增影响常驻语音服务的实现文件、协议或模型清单时，同步更新 `cmake/voice-sources.txt`。CMake 安装的启动器和源码运行的控制服务使用同一清单计算版本。可用 `python3 -m unittest tools.test_voice_jobs` 检查控制服务重启判定、终态和转写边界。实际音频解码用例需要 FFmpeg。
