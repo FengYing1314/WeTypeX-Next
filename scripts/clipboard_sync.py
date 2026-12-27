@@ -12,6 +12,7 @@ class ClipboardCursor:
     local_digest: str = ""
     enabled: bool = False
     baseline_pending: bool = True
+    generation: str = ""
 
     @classmethod
     def restore(cls, snapshot, continuous=False):
@@ -22,6 +23,7 @@ class ClipboardCursor:
         cursor.local_kind = snapshot.get("local_kind", "")
         cursor.local_digest = snapshot.get("local_digest", "")
         cursor.enabled = bool(snapshot.get("clipboard_enabled"))
+        cursor.generation = snapshot.get("clipboard_generation", "")
         if continuous and cursor.enabled and cursor.local_digest:
             cursor.baseline_pending = bool(snapshot.get("clipboard_baseline_pending", False))
         return cursor
@@ -29,9 +31,13 @@ class ClipboardCursor:
     def snapshot(self):
         return dict(group_id=self.group_id, remote_version=self.remote_version,
                     local_kind=self.local_kind, local_digest=self.local_digest,
-                    clipboard_enabled=self.enabled, clipboard_baseline_pending=self.baseline_pending)
+                    clipboard_enabled=self.enabled, clipboard_baseline_pending=self.baseline_pending,
+                    clipboard_generation=self.generation)
 
-    def select_group(self, group):
+    def select_group(self, group, generation=""):
+        if generation != self.generation:
+            self.generation = generation
+            self.baseline_pending = True
         group_id = int(group.get("group_id", 0))
         if self.group_id != group_id:
             self.group_id = group_id

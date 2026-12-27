@@ -25,7 +25,7 @@ state_dir = pathlib.Path(os.environ.get("WETYPE_STATE_DIR", data_home / "fcitx5-
 account_tool = os.environ.get("WETYPE_ACCOUNT_TOOL", "@CMAKE_INSTALL_FULL_BINDIR@/fcitx5-wetypex-account")
 clipboard_helper = os.environ.get("WETYPE_CLIPBOARD_HELPER", "@CMAKE_INSTALL_FULL_BINDIR@/fcitx5-wetypex-clipboard-set")
 sys.path.insert(0, "@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex")
-from group_sync import request_group_sync
+from group_sync import clipboard_generation, request_group_sync
 from clipboard_sync import ClipboardCursor
 import preferences
 
@@ -605,11 +605,15 @@ def remote_image(group, environment):
     return result.stdout, False
 
 
-def sync_clipboard(cursor, group, environment):
-    cursor.select_group(group)
+def sync_clipboard(cursor, group, environment, generation):
+    if generation is None:
+        return
+    cursor.select_group(group, generation)
     if not cursor.enabled:
         return
     local = local_clipboard(environment)
+    if generation != clipboard_generation(state_dir):
+        return
     changed = cursor.observe(local)
     if changed is None:
         return
@@ -632,10 +636,11 @@ def sync_clipboard(cursor, group, environment):
         cursor.received(kind, data, version)
 
 
-def poll(cursor, environment, previous):
+def poll(cursor, environment):
+    generation = clipboard_generation(state_dir)
     group = call("group-info", str(cursor.remote_version))
     if not group.get("ok"):
-        return dict(previous, group_error=True)
+        return dict(cursor.snapshot(), group_error=True)
     # 不把剪贴板内容、图片密钥和临时地址写入设备列表。
     atomic_json(state_dir / "sync-state.json",
                 {k: v for k, v in group.items() if k not in ("clipboard", "clipboard_binary")})
@@ -647,7 +652,7 @@ def poll(cursor, environment, previous):
         requested, error = True, ""
     except (OSError, ValueError) as exc:
         requested, error = False, str(exc)
-    sync_clipboard(cursor, group, environment)
+    sync_clipboard(cursor, group, environment, generation)
     return dict(cursor.snapshot(), core_sync_requested=requested, core_sync_error=error)
 
 
@@ -677,7 +682,7 @@ def run(once):
             cursor.baseline_pending = True
             atomic_json(runtime_path, cursor.snapshot())
             return
-        current = poll(cursor, environment, runtime)
+        current = poll(cursor, environment)
         if stamp is not None:
             current["once_config_stamp"] = stamp
         if current != runtime:

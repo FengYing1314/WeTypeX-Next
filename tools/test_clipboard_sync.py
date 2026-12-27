@@ -140,6 +140,38 @@ class ClipboardSyncTests(unittest.TestCase):
         self.poll(b'new copy')
         self.assertEqual(self.sent, ['new copy'])
 
+    def test_resume_followed_by_failed_group_query(self):
+        self.group.update(clipboard_version=0)
+        self.poll(b'old')
+        self.config.write_text('{"standalone":true}')
+        self.config.write_text('{"standalone":false}')
+        self.group['ok'] = False
+        self.assertTrue(self.poll(b'paused')['group_error'])
+        self.group['ok'] = True
+        self.poll(b'paused')
+        self.poll(b'new')
+        self.assertEqual(self.sent, ['new'])
+
+    def test_local_pause_and_resume_between_polls(self):
+        with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            from group_sync import change_functions
+
+        def account(op, *args):
+            if op == 'set-functions':
+                self.group['func_switch'] = int(args[1])
+            return self.group
+
+        self.group.update(clipboard_version=0)
+        self.poll(b'old')
+        # 确认仅改常用语开关不会吞掉用户刚刚复制的内容。
+        change_functions(account, self.state, 1, 2, 2)
+        self.poll(b'first')
+        change_functions(account, self.state, 1, 1, 0)
+        change_functions(account, self.state, 1, 1, 1)
+        self.poll(b'paused')
+        self.poll(b'next')
+        self.assertEqual(self.sent, ['first', 'next'])
+
     def test_daemon_restart_retains_only_remote_cursor(self):
         with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
             from clipboard_sync import ClipboardCursor

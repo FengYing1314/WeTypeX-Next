@@ -66,6 +66,11 @@ fi
         env = dict(PATH=os.environ["PATH"], HOME=str(self.root),
                    XDG_CONFIG_HOME=str(self.root), WETYPE_STATE_DIR=str(self.root),
                    WETYPE_ACCOUNT_TOOL=str(fake), PYTHONPATH=str(SCRIPTS))
+        result = subprocess.run(
+            [sys.executable, str(SCRIPTS / "fcitx5-wetypex-sync.py.in")],
+            capture_output=True, env=dict(env, MODE='pause'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('单机', json.loads(result.stdout)['error'])
         for mode in ("pause", "failure"):
             config.write_text("{}")
             result = subprocess.run(

@@ -5,8 +5,26 @@ import os
 import socket
 import time
 
+import preferences
+
+
+def clipboard_generation(state):
+    """同一把锁记录本机剪贴板开关变更，避免漏掉两次轮询间的暂停。"""
+    try:
+        with (state / 'functions.lock').open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return lock.read(64).decode('ascii')
+    except FileNotFoundError:
+        return ''
+    except (OSError, UnicodeError):
+        # 正在修改开关或暂时读不到时，跳过本轮剪贴板收发。
+        return None
+
 
 def request_group_sync(state, group, timeout=10):
+    if preferences.offline():
+        raise ValueError('单机模式已开启或偏好不可读，无法请求同步')
+
     def number(name):
         try:
             value = int(group.get(name, 0))
@@ -79,6 +97,11 @@ def change_functions(account, state, expected, changed, enabled):
         if type(current) is not int or not 0 <= current < 2**64:
             raise ValueError('设备组开关状态无效')
         mask = (current & ~changed) | (enabled & changed)
+        if (current ^ mask) & 1:
+            # 持锁期间不轮询。即使远端已写入但回复丢失，也必须重新采样。
+            lock.truncate(0)
+            lock.write(str(time.time_ns()))
+            lock.flush()
         if current != mask:
             reply = account('set-functions', str(expected), str(mask))
             if not isinstance(reply, dict) or not reply.get('ok'):
