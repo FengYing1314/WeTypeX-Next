@@ -2,6 +2,7 @@
 """使用合成发布列表检查适配层更新，测试期间不访问网络。"""
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -39,6 +40,23 @@ class AdapterUpdateTests(unittest.TestCase):
             {'name': 'fcitx5-wetypex-1.0.0.0-1-x86_64.pkg.tar.zst'}, {'name': 'SHA256SUMS'}]}
         with patch.object(updater.platform, 'machine', return_value='x86_64'):
             self.assertEqual(updater.select_release([release], 'arch'), release)
+
+    def test_background_preparation_respects_other_pending_requests(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, {'XDG_DATA_HOME': directory}), \
+                patch.object(updater.subprocess, 'run') as run:
+            status = dict(update_available=True, default='2.0.0.0',
+                          pending={'generation': 'another'})
+            run.return_value.stdout = json.dumps(status)
+            updater.check_runtime_update(Path(directory), True)
+            self.assertEqual(run.call_count, 1)
+            status['pending'] = {}
+            run.return_value.stdout = json.dumps(status)
+            run.return_value.returncode = 0
+            updater.check_runtime_update(Path(directory), True)
+            self.assertEqual(run.call_count, 3)
+            self.assertIn('--automatic', run.call_args.args[0])
+            self.assertNotIn('timeout', run.call_args.kwargs)
 
 
 if __name__ == '__main__':

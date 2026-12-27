@@ -402,7 +402,6 @@ def check_runtime_update(update_root, force):
     """Only prepare profiles shipped with this adapter; activation waits for idle."""
     data = pathlib.Path(os.environ.get('XDG_DATA_HOME', pathlib.Path.home() / '.local/share'))
     root = data / 'fcitx5-wetypex'
-    runtime = pathlib.Path(os.environ.get('WETYPE_RUNTIME_DIR', root / 'runtime'))
     state_path = update_root / 'runtime-check.json'
     now = int(time.time())
     adapter = CURRENT_VERSION + '-' + CURRENT_PACKAGE_RELEASE
@@ -420,14 +419,15 @@ def check_runtime_update(update_root, force):
     desired = status.get('default')
     if (not status.get('update_available') or not desired or
             read_json(root / 'runtime-policy.json').get('suppressed_default') == desired or
-            read_json(root / 'runtime-pending.json').get('version') == desired):
+            status.get('pending') or read_json(root / 'runtime-pending.json')):
         atomic_json(state_path, dict(adapter=adapter, next_check=now + CHECK_INTERVAL))
         return
     try:
-        result = subprocess.run([setup, '--update',
-                        '--download', '--accept-upstream-license', '--defer'],
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=900)
+        # 每个归档和核心探针都有自己的截止时间。杀死整个准备进程会打断正常的慢速下载。
+        result = subprocess.run([setup, '--update', '--automatic',
+                                 '--download', '--accept-upstream-license', '--defer'],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
         atomic_json(state_path, dict(adapter=adapter, next_check=now + (CHECK_INTERVAL if result.returncode == 0 else RETRY_INTERVAL)))
     except (OSError, subprocess.TimeoutExpired):
         atomic_json(state_path, dict(adapter=adapter, next_check=now + RETRY_INTERVAL))

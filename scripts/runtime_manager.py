@@ -257,6 +257,7 @@ class RuntimeManager:
         self.pending = self.root / 'runtime-pending.json'
         self.journal = self.root / 'runtime-transaction.json'
         self.history = self.root / 'runtime-history.json'
+        self.policy = self.root / 'runtime-policy.json'
         self.use_lock = self.root / 'runtime-use.lock'
         self.setup_lock = self.root / 'runtime-setup.lock'
         self.roots = {'user': self.state / 'user', 'user_dict': self.state / 'userDict',
@@ -402,18 +403,29 @@ class RuntimeManager:
     def request_rollback(self):
         with lock(self.setup_lock):
             self.check_existing_target()
-            history = read_json(self.history)
-            previous = history.get('previous')
-            if not previous:
-                raise ValueError('no previous runtime generation is available')
-            generation_name(previous)
-            metadata = read_json(self.store / previous / 'runtime.json')
-            atomic_json(self.pending, dict(action='rollback', generation=previous,
-                        version=metadata.get('version', ''), architecture=self.arch,
-                        prepared_at=int(time.time())))
-            atomic_json(self.root / 'runtime-policy.json',
-                        dict(suppressed_default=self.catalog['default']))
+            pending = read_json(self.pending)
+            # 已提交历史但还未清理待办时，重复 --rollback 仍属于同一次请求。
+            if pending.get('action') != 'rollback':
+                previous = read_json(self.history).get('previous')
+                if not previous:
+                    raise ValueError('no previous runtime generation is available')
+                metadata = read_json(self.store / generation_name(previous) / 'runtime.json')
+                atomic_json(self.pending, dict(action='rollback', generation=previous,
+                            version=metadata.get('version', ''), architecture=self.arch,
+                            prepared_at=int(time.time())))
+            policy = read_json(self.policy)
+            policy['suppressed_default'] = self.catalog['default']
+            atomic_json(self.policy, policy)
             return self.status()
+
+    def _finish_request(self, rollback):
+        # 仅在成功激活或确认已经到达目标后解除旧的自动更新限制。
+        if not rollback:
+            policy = read_json(self.policy)
+            if policy.pop('suppressed_default', None) is not None:
+                atomic_json(self.policy, policy)
+        self.pending.unlink(missing_ok=True)
+        sync_directory(self.root)
 
     def cleanup(self, dry_run=False, automatic=False):
         # A shared lease permits normal input. Setup serialization and the
@@ -792,7 +804,7 @@ class RuntimeManager:
                 raise ValueError('original dictionary checksum mismatch')
         (work / 'dicts.txt').write_text(''.join(f"{r['type']} {r['version']} {r['name']}\n" for r in rows if not r['is_cell']))
 
-    def stage(self, version=None, archive=None, download=False):
+    def stage(self, version=None, archive=None, download=False, automatic=False):
         with lock(self.setup_lock), lock(self.cache_lock, exclusive=False):
             if self.journal.exists():
                 with self.activation_voice_lock(), lock(self.use_lock, blocking=False), \
@@ -800,6 +812,12 @@ class RuntimeManager:
                         lock(self.account / 'account.lock', blocking=False):
                     self.recover()
             self.check_existing_target()
+            if automatic:
+                # 外层检查和获得准备锁之间可能已有手动更新或回退。
+                status = self.status()
+                if (status['pending'] or not status['update_available'] or
+                        read_json(self.policy).get('suppressed_default') == status['default']):
+                    return status
             profile = self.profile(version)
             if archive:
                 self.cache_archive(archive)
@@ -852,9 +870,7 @@ class RuntimeManager:
                 if not ready:
                     raise ValueError(error)
             if self.target.is_symlink() and self.target.resolve() == target.resolve():
-                if self.pending.exists():
-                    self.pending.unlink()
-                    sync_directory(self.root)
+                self._finish_request(rollback=False)
                 return dict(up_to_date=True, **self.status())
             hashes = self.archive_hashes(profile)
             if previous:
@@ -956,7 +972,9 @@ class RuntimeManager:
             yield
 
     def activate(self, rollback=False):
-        if not rollback and not self.pending.exists() and not self.journal.exists():
+        if rollback:
+            self.request_rollback()
+        if not self.pending.exists() and not self.journal.exists():
             font = self.target / 'assets' / FONT_ASSET
             warnings = self.register_font(font) if font.is_file() else []
             return dict(changed=False, warnings=warnings,
@@ -981,7 +999,7 @@ class RuntimeManager:
             self.recover()
             try:
                 with lock(self.cache_lock, exclusive=False):
-                    result = self._activate_locked(rollback)
+                    result = self._activate_locked()
                 result['cleanup'] = self._auto_cleanup()
                 return result
             except Exception as error:
@@ -1052,21 +1070,54 @@ class RuntimeManager:
         finally:
             os.unlink(temporary)
 
-    def _activate_locked(self,rollback):
-        self.check_existing_target()
-        history = read_json(self.history)
-        pending = read_json(self.pending)
-        rollback = rollback or pending.get('action') == 'rollback'
-        desired = history.get('previous') if rollback else pending.get('generation')
-        if not desired:
-            return dict(changed=False, **self.status())
-        generation_name(desired)
-        target = self.store / desired
-        ready, error = self.validator(target)
-        if not ready:
-            raise ValueError(error)
+    def _restore_snapshot(self, history, transaction, exchanged):
+        previous_snapshot = history.get('snapshot')
+        if not isinstance(previous_snapshot, str) or not re.fullmatch('data-[0-9a-f]{32}', previous_snapshot):
+            raise ValueError('rollback data snapshot is unavailable')
+        restore = self.store / previous_snapshot
+        marker = restore / 'snapshot.json'
+        metadata = read_json(marker) if not restore.is_symlink() and not marker.is_symlink() else {}
+        if metadata.get('schema') != 1 or metadata.get('owner') != self.owner:
+            raise ValueError('rollback data snapshot is missing or belongs to another installation')
+        present = sorted(child.name for child in restore.iterdir() if child != marker)
+        if (metadata.get('roots', present) != present or
+                any(name not in self.roots or (restore / name).is_symlink() or
+                    not (restore / name).is_dir() for name in present)):
+            raise ValueError('rollback data snapshot is incomplete')
+        for name, path in self.roots.items():
+            candidate = path.with_name('.' + path.name + '-restore-' + uuid.uuid4().hex)
+            saved = restore / name
+            try:
+                if saved.exists():
+                    copy_private(saved, candidate)
+                else:
+                    candidate.mkdir(mode=0o700, parents=True)
+                if name == 'account':
+                    identity = path / 'identity.json'
+                    saved_identity = candidate / 'identity.json'
+                    saved_identity.unlink(missing_ok=True)
+                    if identity.is_file():
+                        shutil.copy2(identity, saved_identity)
+                if name in ('account', 'voice'):
+                    lock_name = 'account.lock' if name == 'account' else 'daemon.lock'
+                    if (path / lock_name).is_file():
+                        os.link(path / lock_name, candidate / lock_name)
+                sync_tree(candidate)
+                path.mkdir(parents=True, exist_ok=True, mode=0o700)
+                transaction['data_exchanges'].append(dict(active=str(path), temporary=str(candidate),
+                                                         candidate_inode=candidate.stat().st_ino))
+                atomic_json(self.journal, transaction)
+                exchanged.append((candidate, path.stat()))
+            except Exception:
+                # 还未交换到活动位置，只有本次构造的候选目录可以移除。
+                if candidate.is_dir():
+                    shutil.rmtree(candidate)
+                raise
+            exchange(path, candidate)
+
+    def _previous_generation(self, target, old_profile, next_profile):
+        """保留当前可回退版本，必要时把旧式目录转换为完整版本代。"""
         old_metadata = read_json(self.target / 'runtime.json')
-        old_profile = self.installed_profile()
         if old_profile:
             old_metadata['version'] = old_profile['version']
             old_metadata['data_compatibility'] = old_profile.get('data_compatibility')
@@ -1106,7 +1157,6 @@ class RuntimeManager:
                 if not destination.exists():
                     if self.data.joinpath(path).exists():
                         copy_private(self.data / path, destination)
-                next_profile = self.catalog['profiles'].get(read_json(target / 'runtime.json').get('version'), {})
                 if old_profile.get('assets_archive') == next_profile.get('assets_archive'):
                     copy_missing(target / 'assets' / path, destination)
             metadata = dict(old_metadata, generation=old, architecture=self.arch,
@@ -1114,32 +1164,27 @@ class RuntimeManager:
             atomic_json(legacy / 'runtime.json', metadata)
             sync_tree(legacy)
             sync_directory(self.store)
-        if old == desired:
-            if self.pending.exists():
-                self.pending.unlink()
-            return dict(changed=False, **self.status())
-        snapshot_name = 'data-' + uuid.uuid4().hex
-        self.snapshot(self.store / snapshot_name)
-        snapshot = self.store / snapshot_name
-        next_profile = self.catalog['profiles'].get(read_json(target / 'runtime.json').get('version'), {})
-        same_data = same_data_format(old_profile, next_profile)
-        if not rollback and old:
-            before, after = {}, {}
-            previous_runtime = self.store / old
-            ready, error = self.validator(previous_runtime,snapshot,before)
+        return old
+
+    def _verify_migration(self, old, target, snapshot, same_data):
+        before, after = {}, {}
+        previous_runtime = self.store / old
+        ready, error = self.validator(previous_runtime,snapshot,before)
+        if not ready:
+            raise ValueError(error)
+        with tempfile.TemporaryDirectory(prefix='.verify-data-',dir=self.store) as directory:
+            ready, error = self.validator(target,snapshot,after,Path(directory))
             if not ready:
                 raise ValueError(error)
-            with tempfile.TemporaryDirectory(prefix='.verify-data-',dir=self.store) as directory:
-                ready, error = self.validator(target,snapshot,after,Path(directory))
-                if not ready:
-                    raise ValueError(error)
-                if before.get('hotword_sha256') != after.get('hotword_sha256'):
-                    raise ValueError('original common phrases did not survive the runtime upgrade')
-                if same_data:
-                    reverse = {}
-                    ready,error = self.validator(previous_runtime,Path(directory),reverse)
-                    if not ready or before.get('hotword_sha256') != reverse.get('hotword_sha256'):
-                        raise ValueError(error or 'previous runtime cannot read upgraded common phrases')
+            if before.get('hotword_sha256') != after.get('hotword_sha256'):
+                raise ValueError('original common phrases did not survive the runtime upgrade')
+            if same_data:
+                reverse = {}
+                ready,error = self.validator(previous_runtime,Path(directory),reverse)
+                if not ready or before.get('hotword_sha256') != reverse.get('hotword_sha256'):
+                    raise ValueError(error or 'previous runtime cannot read upgraded common phrases')
+
+    def _asset_targets(self, target):
         warnings = []
         assets = []
         for relative in ASSETS:
@@ -1159,48 +1204,54 @@ class RuntimeManager:
                     warnings.append(warning)
                 continue
             assets.append((relative, current))
+        return assets, warnings
+
+    def _activate_locked(self):
+        self.check_existing_target()
+        history = read_json(self.history)
+        pending = read_json(self.pending)
+        rollback = pending.get('action') == 'rollback'
+        desired = pending.get('generation')
+        if rollback and not desired:
+            # 旧待办只记录了动作。首次解析后立即固定目标，不能在重试时重新反转。
+            active = read_json(self.target / 'runtime.json')
+            if pending.get('version') and active.get('version') == pending['version']:
+                desired = active.get('generation')
+            else:
+                desired = history.get('previous')
+            pending['generation'] = generation_name(desired)
+            atomic_json(self.pending, pending)
+        if not desired:
+            return dict(changed=False, **self.status())
+        target = self.store / generation_name(desired)
+        if (history.get('current') == desired and self.target.is_symlink() and
+                self.target.resolve() == target.resolve()):
+            self._finish_request(rollback)
+            return dict(changed=False, **self.status())
+        if rollback and desired != history.get('previous'):
+            raise ValueError('rollback target does not match the available snapshot')
+        ready, error = self.validator(target)
+        if not ready:
+            raise ValueError(error)
+        old_profile = self.installed_profile()
+        next_profile = self.catalog['profiles'].get(read_json(target / 'runtime.json').get('version'), {})
+        old = self._previous_generation(target, old_profile, next_profile)
+        if old == desired:
+            self._finish_request(rollback)
+            return dict(changed=False, **self.status())
+        snapshot_name = 'data-' + uuid.uuid4().hex
+        self.snapshot(self.store / snapshot_name)
+        snapshot = self.store / snapshot_name
+        same_data = same_data_format(old_profile, next_profile)
+        if not rollback and old:
+            self._verify_migration(old, target, snapshot, same_data)
+        assets, warnings = self._asset_targets(target)
         exchanged = []
         transaction = dict(id=uuid.uuid4().hex, old=old, new=desired,
                            snapshot=snapshot_name, data_exchanges=[])
         atomic_json(self.journal, transaction)
         if rollback and not same_data:
-            previous_snapshot = history.get('snapshot')
-            if not isinstance(previous_snapshot, str) or not re.fullmatch('data-[0-9a-f]{32}', previous_snapshot):
-                raise ValueError('rollback data snapshot is unavailable')
-            restore = self.store / previous_snapshot
-            marker = restore / 'snapshot.json'
-            metadata = read_json(marker) if not restore.is_symlink() and not marker.is_symlink() else {}
-            if metadata.get('schema') != 1 or metadata.get('owner') != self.owner:
-                raise ValueError('rollback data snapshot is missing or belongs to another installation')
-            present = sorted(child.name for child in restore.iterdir() if child != marker)
-            if (metadata.get('roots', present) != present or
-                    any(name not in self.roots or (restore / name).is_symlink() or
-                        not (restore / name).is_dir() for name in present)):
-                raise ValueError('rollback data snapshot is incomplete')
-            for name, path in self.roots.items():
-                candidate = path.with_name('.' + path.name + '-restore-' + uuid.uuid4().hex)
-                saved = restore / name
-                if saved.exists():
-                    copy_private(saved, candidate)
-                else:
-                    candidate.mkdir(mode=0o700, parents=True)
-                if name == 'account':
-                    identity = path / 'identity.json'
-                    if identity.is_file():
-                        shutil.copy2(identity, candidate / 'identity.json')
-                    elif (candidate / 'identity.json').exists():
-                        (candidate / 'identity.json').unlink()
-                if name in ('account', 'voice'):
-                    lock_name = 'account.lock' if name == 'account' else 'daemon.lock'
-                    if (path / lock_name).is_file():
-                        os.link(path / lock_name, candidate / lock_name)
-                sync_tree(candidate)
-                path.mkdir(parents=True, exist_ok=True, mode=0o700)
-                transaction['data_exchanges'].append(dict(active=str(path), temporary=str(candidate),
-                                                         candidate_inode=candidate.stat().st_ino))
-                atomic_json(self.journal, transaction)
-                exchanged.append((candidate, path.stat()))
-                exchange(path, candidate)
+            self._restore_snapshot(history, transaction, exchanged)
         for relative, current in assets:
             source = self.target / 'assets' / relative
             # Both generations contain assets before these links switch.
@@ -1216,9 +1267,7 @@ class RuntimeManager:
         atomic_json(self.history, dict(transaction=transaction['id'], current=desired, previous=old,
                     snapshot=snapshot_name, changed_at=int(time.time()), warnings=warnings))
         self.journal.unlink()
-        if self.pending.exists():
-            self.pending.unlink()
-        sync_directory(self.root)
+        self._finish_request(rollback)
         # 新快照已落盘且事务已提交。只清理本次实际换出的目录，保留中断恢复现场。
         for directory, original in exchanged:
             try:

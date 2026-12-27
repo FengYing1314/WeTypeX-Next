@@ -494,6 +494,7 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__, epilog=(
         'For slow downloads, import pinned original ZIPs with --cache-archive FILE, '
         'then run --update. See docs/runtime-updates.md for offline setup.'))
+    ap.add_argument('--automatic', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--archive',type=pathlib.Path,help='Verified original archive; cached for future reuse')
     ap.add_argument('--download',action='store_true',help='Download missing verified original archives')
     ap.add_argument('--accept-upstream-license',action='store_true')
@@ -540,6 +541,8 @@ def main():
     target=args.runtime_dir or pathlib.Path(os.environ.get('WETYPE_RUNTIME_DIR',str(data/'fcitx5-wetypex/runtime')))
     from runtime_manager import RuntimeManager, digest as archive_digest, lock
     manager=RuntimeManager(data,target,validate_runtime,install_ui_resources,install_voice_resources,UI_REQUIRED)
+    if args.automatic and (not args.update or not args.defer or args.version or args.archive):
+        ap.error('--automatic requires --update --defer for the default profile')
     if args.background and not (args.update or args.rollback or args.cleanup):
         ap.error('--background requires --update, --rollback or --cleanup')
     global WORKER_STATUS, WORKER_FD
@@ -652,7 +655,7 @@ def main():
         match=next((a for a in manager.catalog['archives'].values() if a['sha256']==value),None)
         if match:
             version=match['version']
-    manager.stage(version,args.archive,args.download)
+    manager.stage(version, args.archive, args.download, automatic=args.automatic)
     result=dict(manager.status(),cleanup=manager.cleanup(automatic=True)) if args.defer else manager.activate()
     print(json.dumps(result,ensure_ascii=False,indent=2))
     return 0
