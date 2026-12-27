@@ -4,6 +4,7 @@
 #include "../common/json.hpp"
 #include "business_services.hpp"
 #include "hotwords.hpp"
+#include "input_service.hpp"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <array>
@@ -3432,7 +3433,19 @@ static bool configure_wubi_dictionary(unsigned solution) {
     configuredWubiDictionary = int(solution);
   return loaded;
 }
-#include "service.hpp"
+static void wait_for_engine_idle() {
+  // 切换词典和销毁会话都会排队执行后台任务。原版没有等待队列排空的
+  // 接口，在退出前等一段无活动的间隔，持续的网络日志也不能阻塞退出。
+  shuttingDown = true;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  std::mutex shutdownMutex;
+  std::unique_lock<std::mutex> lock(shutdownMutex);
+  while (engineActivity.wait_for(lock, std::chrono::milliseconds(75)) !=
+             std::cv_status::timeout &&
+         std::chrono::steady_clock::now() < deadline) {
+  }
+}
+
 struct LlmResultItem {
   const unsigned char *data;
   uint32_t data_length, pad0;
@@ -4291,29 +4304,14 @@ int main(int argc, char **argv) {
     }
     _exit(0);
   }
-  if (mode == "serve" && getenv("WETYPE_NETWORK_LIVE")) {
-    const auto groupId =
-        strtoull(getenv("WETYPE_GROUP_ID") ? getenv("WETYPE_GROUP_ID") : "0",
-                 nullptr, 10);
-    const auto functions = strtoull(getenv("WETYPE_GROUP_FUNCTIONS")
-                                        ? getenv("WETYPE_GROUP_FUNCTIONS")
-                                        : "0",
-                                    nullptr, 10);
-    const auto phraseVersion = strtoull(getenv("WETYPE_HOTWORD_VERSION")
-                                            ? getenv("WETYPE_HOTWORD_VERSION")
-                                            : "0",
-                                        nullptr, 10);
-    if (groupId) {
-      // Recovered from Windows 2.1.3.18's only call site and the macOS
-      // 2.2.3.657 implementation/log labels: unknown, debug, group id,
-      // function mask, common-phrase version, personal-dictionary version.
-      configure_group_sync(groupId, functions, phraseVersion, 0);
-      fprintf(stderr, "GROUP_SYNC_CONFIGURED group=%llu functions=%llu\n",
-              groupId, functions);
-    }
-  }
   if (mode == "serve") {
-    service_loop(userDictionary);
+    wetype::host::serveInput(
+        syms, workspace_root, userDictionary,
+        [](unsigned solution) {
+          return solution < wubiDictionaryAvailable.size() &&
+                 wubiDictionaryAvailable[solution] && configure_wubi_dictionary(solution);
+        },
+        wait_for_engine_idle);
     _exit(0);
   }
   fprintf(stderr, "Unsupported engine-host mode: %s\n", mode.c_str());

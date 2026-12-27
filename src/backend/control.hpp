@@ -55,10 +55,10 @@ class ServiceTransport {
   }
 
 public:
-  ServiceTransport() {
+  explicit ServiceTransport(const std::string &workspace) {
     wake_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     server_ = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    directory_ = open(workspace_root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    directory_ = open(workspace.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
     // Keep long Flatpak/private-home paths out of sockaddr_un's 108 bytes.

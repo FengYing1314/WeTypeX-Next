@@ -183,6 +183,7 @@ endif()
 set(WETYPE_SUPPORT_DIR "${CMAKE_INSTALL_FULL_LIBDIR}/fcitx5-wetypex")
 add_executable(wetypex-engine-host
   src/backend/macos_host.cpp
+  src/backend/input_service.cpp
   src/backend/business_services.cpp)
 if(WETYPE_ENABLE_VOICE)
   target_sources(wetypex-engine-host PRIVATE src/backend/native_voice.cpp)

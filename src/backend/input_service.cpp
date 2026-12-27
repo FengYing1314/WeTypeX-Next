@@ -1,10 +1,24 @@
 // Native engine IPC. All engine operations are serialized on the service
 // thread.
+#include "input_service.hpp"
 #include "../common/wechat_emoticons.hpp"
 #include "control.hpp"
+#include "hotwords.hpp"
+#include <algorithm>
+#include <climits>
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
+#include <vector>
+
+namespace wetype::host {
 static const wetype::WeChatEmoticons &service_emoticons() {
   static const wetype::WeChatEmoticons data(
       std::filesystem::path(getenv("WETYPE_SUPPORT_DIR")
@@ -21,23 +35,53 @@ struct GroupSyncInfo {
   uint64_t groupId, functions, phraseVersion, dictionaryVersion;
 };
 static_assert(sizeof(GroupSyncInfo) == 40);
-static GroupSyncInfo current_group_sync{true, false, {}, 0, 0, 0, 0};
 static_assert(offsetof(GroupSyncInfo, groupId) == 8);
 static_assert(offsetof(GroupSyncInfo, dictionaryVersion) == 32);
-static uint64_t create_service_session(unsigned char (&config)[2048]) {
-  // A session also updates the core's global sync state. Reuse the latest
-  // notification, including a known group with every switch turned off.
-  memcpy(config + 0xf8, &current_group_sync, sizeof(current_group_sync));
-  return ((uint64_t (*)(void *))syms.at("_wxime_create_session"))(config);
-}
-static void configure_group_sync(uint64_t groupId, uint64_t functions,
-                                 uint64_t phraseVersion,
-                                 uint64_t dictionaryVersion) {
-  current_group_sync = {
-      false, false, {}, groupId, functions, phraseVersion, dictionaryVersion};
-  ((void (*)(GroupSyncInfo))syms.at("_wxime_group_sync_info_changed"))(
-      current_group_sync);
-}
+
+// 一个宿主进程只加载一份原版映像。启动时一次性绑定键盘热路径，
+// 会话、回调和迭代器共用同一份 ABI，附加功能按符号可用性启用。
+struct InputApi {
+  using Session = void (*)(uint64_t);
+  using Listener = void (*)(uint64_t, int32_t *, void **, uint32_t, void *);
+  using Select = void (*)(uint64_t, const char *, uint32_t, const void *, uint32_t,
+                          const char *, uint32_t, const void *, uint32_t,
+                          const void *, uint32_t, const void *);
+  using Surround = void (*)(uint64_t, const char *, uint32_t, const char *, uint32_t,
+                            const char *, uint32_t, int);
+  const EngineSymbols &symbols;
+  template <typename Function> Function required(const char *name) const {
+    auto entry = optionalSymbol<Function>(symbols, name);
+    if (!entry) {
+      fprintf(stderr, "Missing original input API: %s\n", name);
+      _exit(78);
+    }
+    return entry;
+  }
+
+  uint64_t (*create)(void *) = required<decltype(create)>("_wxime_create_session");
+  Session destroy = required<Session>("_wxime_destroy_session");
+  Session reset = required<Session>("_wxime_reset_session");
+  void (*listen)(uint64_t, Listener, void *) =
+      required<decltype(listen)>("_wxime_add_session_listener");
+  bool (*next)(void *, void *) = required<decltype(next)>("_wxime_candidate_next");
+  void (*release)(void *) = required<decltype(release)>("_wxime_delete_candidate_iterator");
+  void (*input)(uint64_t, const char *, uint32_t, const void *, uint32_t) =
+      required<decltype(input)>("_wxime_process_input");
+  bool (*dropLast)(uint64_t, uint8_t, const void *, uint32_t) =
+      required<decltype(dropLast)>("_wxime_drop_last");
+  void (*move)(uint64_t, uint32_t) =
+      required<decltype(move)>("_wxime_reset_internal_cursor");
+  void (*setOption)(uint64_t, uint32_t, bool) =
+      required<decltype(setOption)>("_wxime_session_set_bool_option");
+  Select select = required<Select>("_wxime_select_candidate");
+  void (*finalize)() = required<decltype(finalize)>("_wxime_finalize");
+  void (*syncGroup)(GroupSyncInfo) =
+      optionalSymbol<decltype(syncGroup)>(symbols, "_wxime_group_sync_info_changed");
+  int (*warmup)(uint64_t) = optionalSymbol<decltype(warmup)>(symbols, "_wxime_warm_up_session");
+  Surround surround = optionalSymbol<Surround>(symbols, "_wxime_set_text_around_cursor");
+  Session predict = optionalSymbol<Session>(symbols, "_wxime_get_most_likely_sequel");
+};
+
 struct ServiceCandidate {
   std::string text, engineText;
   std::vector<unsigned char> id;
@@ -46,6 +90,8 @@ struct ServiceCandidate {
 };
 enum class ServiceMode { Spelling, Tools, Calendar };
 struct ServiceSession {
+  explicit ServiceSession(const InputApi &api) : api(api) {}
+  const InputApi &api;
   uint64_t engine = 0, revision = 0;
   std::optional<uint32_t> nativeCandidateVersion;
   uint64_t sequence = 0, epoch = 0, update = 0, sentUpdate = 0;
@@ -141,14 +187,10 @@ constexpr size_t kLegacyCandidateLimit = 50;
 constexpr size_t kExtendedCandidateLimit = 512;
 constexpr size_t kExtendedCandidateBytes = 1024 * 1024;
 
-static void read_service_candidates(void *iterator,
+static void read_service_candidates(const InputApi &api, void *iterator,
                                     std::vector<ServiceCandidate> &output,
                                     bool wechat, bool calendarFirst,
                                     bool extendedCandidates) {
-  // A service process keeps one original runtime for its entire lifetime.
-  // Resolve this hot C API once rather than looking up its symbol per rank.
-  static const auto next =
-      reinterpret_cast<bool (*)(void *, void *)>(syms.at("_wxime_candidate_next"));
   output.clear();
   const auto limit = extendedCandidates ? kExtendedCandidateLimit
                                         : kLegacyCandidateLimit;
@@ -159,7 +201,7 @@ static void read_service_candidates(void *iterator,
   for (size_t rank = 0; iterator && rank < limit && output.size() < limit;
        ++rank) {
     alignas(16) unsigned char c[512]{};
-    if (!next(iterator, c))
+    if (!api.next(iterator, c))
       break;
     const char *text;
     const unsigned char *id;
@@ -248,14 +290,7 @@ static void read_service_candidates(void *iterator,
 }
 // mac-capi-v1 transfers ownership of the primary iterator in both events.
 // Only CandidateUpdated also supplies a second, independently owned iterator.
-struct CandidateIteratorDeleter {
-  void operator()(void *iterator) const {
-    static const auto destroy = reinterpret_cast<void (*)(void *)>(
-        syms.at("_wxime_delete_candidate_iterator"));
-    destroy(iterator);
-  }
-};
-using CandidateIterator = std::unique_ptr<void, CandidateIteratorDeleter>;
+using CandidateIterator = std::unique_ptr<void, void (*)(void *)>;
 
 static bool receive_candidates(ServiceSession &s, const void *payload,
                                bool cloudResult) {
@@ -266,16 +301,16 @@ static bool receive_candidates(ServiceSession &s, const void *payload,
   if (!cloudResult)
     memcpy(&secondary, bytes + 16, sizeof(secondary));
   memcpy(&version, bytes + 24, sizeof(version));
-  CandidateIterator extra(secondary != primary ? secondary : nullptr);
-  CandidateIterator iterator(primary);
+  CandidateIterator extra(secondary != primary ? secondary : nullptr, s.api.release);
+  CandidateIterator iterator(primary, s.api.release);
   // A merged cloud result carries the local spelling's version. The IPC
   // revision, in contrast, advances for every replacement of that list.
   if (cloudResult && s.nativeCandidateVersion != version)
     return false;
   if (!cloudResult)
     s.nativeCandidateVersion = version;
-  read_service_candidates(iterator.get(), s.candidates, s.wechatEmoji, s.inVMode(),
-                          s.extendedCandidates);
+  read_service_candidates(s.api, iterator.get(), s.candidates, s.wechatEmoji,
+                          s.inVMode(), s.extendedCandidates);
   ++s.revision;
   return true;
 }
@@ -372,8 +407,7 @@ static void service_listener(uint64_t, int32_t *types, void **payloads,
   }
 }
 static void service_drop_last(ServiceSession &s, bool selectedPinyin) {
-  ((bool (*)(uint64_t, uint8_t, const void *, uint32_t))syms.at(
-      "_wxime_drop_last"))(s.engine, 1, nullptr, 0);
+  s.api.dropLast(s.engine, 1, nullptr, 0);
   if (!selectedPinyin)
     return;
   // The first native deletion after a partial choice can undo that choice
@@ -389,8 +423,7 @@ static void service_input_key(ServiceSession &s, char key) {
   s.cursor = std::min(s.cursor, s.preedit.size());
   s.preedit.insert(s.cursor, 1, key);
   ++s.cursor;
-  ((void (*)(uint64_t, const char *, uint32_t, const void *, uint32_t))
-       syms.at("_wxime_process_input"))(s.engine, &key, 1, nullptr, 0);
+  s.api.input(s.engine, &key, 1, nullptr, 0);
 }
 
 static void service_set_mode(ServiceSession &s, ServiceMode mode) {
@@ -401,10 +434,9 @@ static void service_set_mode(ServiceSession &s, ServiceMode mode) {
     s.mode = mode;
   }
   if (setOption)
-    ((void (*)(uint64_t, uint32_t, bool))syms.at(
-        "_wxime_session_set_bool_option"))(s.engine, 0x11, enabled);
+    s.api.setOption(s.engine, 0x11, enabled);
   if (!enabled)
-    ((void (*)(uint64_t))syms.at("_wxime_reset_session"))(s.engine);
+    s.api.reset(s.engine);
   std::lock_guard<std::mutex> lock(s.mutex);
   clear_service_composition(s);
 }
@@ -452,12 +484,8 @@ static bool service_select(ServiceSession &s, unsigned rank,
     s.preserveCommitSpacing = c.calendarFormat || s.inVMode();
     s.published.clear();
   }
-  using Fn = void (*)(uint64_t, const char *, uint32_t, const void *, uint32_t,
-                      const char *, uint32_t, const void *, uint32_t,
-                      const void *, uint32_t, const void *);
-  ((Fn)syms.at("_wxime_select_candidate"))(
-      s.engine, c.engineText.data(), c.engineText.size(), c.id.data(),
-      c.id.size(), nullptr, 0, nullptr, 0, nullptr, 0, nullptr);
+  s.api.select(s.engine, c.engineText.data(), c.engineText.size(), c.id.data(),
+               c.id.size(), nullptr, 0, nullptr, 0, nullptr, 0, nullptr);
   bool finishVMode = false;
   {
     std::lock_guard<std::mutex> lock(s.mutex);
@@ -560,28 +588,54 @@ static void service_snapshot(ServiceSession &s, json_object *response,
   s.sentUpdate = s.update;
   s.commits.clear();
 }
-static void service_loop(wetype::host::DictionaryReady &dictionary) {
-  wetype::host::Hotwords hotwords(syms, dictionary);
+void serveInput(const EngineSymbols &symbols, const std::string &workspace,
+                DictionaryReady &dictionary, bool (*selectWubi)(unsigned),
+                void (*waitForIdle)()) {
+  const InputApi api{symbols};
+  Hotwords hotwords(symbols, dictionary);
+  GroupSyncInfo currentGroup{true, false, {}, 0, 0, 0, 0};
+  auto configureGroup = [&](uint64_t id, uint64_t functions, uint64_t phraseVersion) {
+    currentGroup = {false, false, {}, id, functions, phraseVersion, 0};
+    api.syncGroup(currentGroup);
+  };
+  auto createSession = [&](unsigned char (&config)[2048]) {
+    // 创建会话会改写原版的全局同步配置，包括用户明确关闭所有开关的情形。
+    memcpy(config + 0xf8, &currentGroup, sizeof(currentGroup));
+    return api.create(config);
+  };
+  if (api.syncGroup && getenv("WETYPE_NETWORK_LIVE")) {
+    const auto groupId =
+        strtoull(getenv("WETYPE_GROUP_ID") ? getenv("WETYPE_GROUP_ID") : "0",
+                 nullptr, 10);
+    const auto functions = strtoull(getenv("WETYPE_GROUP_FUNCTIONS")
+                                        ? getenv("WETYPE_GROUP_FUNCTIONS")
+                                        : "0",
+                                    nullptr, 10);
+    const auto phraseVersion = strtoull(getenv("WETYPE_HOTWORD_VERSION")
+                                            ? getenv("WETYPE_HOTWORD_VERSION")
+                                            : "0",
+                                        nullptr, 10);
+    if (groupId)
+      configureGroup(groupId, functions, phraseVersion);
+  }
   // Prime the original engine and QEMU's translation cache while the backend
   // starts. The warm-up session does not enable cloud candidates; real
   // sessions keep their original input, settings and candidate order.
-  const auto warmup = syms.find("_wxime_warm_up_session");
-  if (getenv("WETYPE_QEMU_WRAPPED") && warmup != syms.end()) {
-    ServiceSession warm;
+  if (getenv("WETYPE_QEMU_WRAPPED") && api.warmup) {
+    ServiceSession warm(api);
     alignas(16) unsigned char config[2048]{};
     config[1] = 1;
     for (unsigned offset : {0x8u, 0x9u, 0xau, 0xbu, 0xcu})
       config[offset] = 1;
-    warm.engine = create_service_session(config);
+    warm.engine = createSession(config);
     if (warm.engine) {
-      ((void (*)(uint64_t, decltype(&service_listener), void *))syms.at(
-          "_wxime_add_session_listener"))(warm.engine, service_listener, &warm);
-      ((int (*)(uint64_t))warmup->second)(warm.engine);
-      ((void (*)(uint64_t))syms.at("_wxime_reset_session"))(warm.engine);
-      ((void (*)(uint64_t))syms.at("_wxime_destroy_session"))(warm.engine);
+      api.listen(warm.engine, service_listener, &warm);
+      api.warmup(warm.engine);
+      api.reset(warm.engine);
+      api.destroy(warm.engine);
     }
   }
-  ServiceTransport transport;
+  ServiceTransport transport(workspace);
   std::map<uint64_t, std::unique_ptr<ServiceSession>> sessions;
   printf("{\"event\":\"ready\",\"protocol\":1,\"backend\":\"original-wetype-"
          "native\",\"candidate_updates\":%s}\n",
@@ -641,8 +695,10 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
           hotwordVersion < 0 || (!group && (functions || hotwordVersion))) {
         wire::put(response.get(), "error",
                   std::string("network disabled or invalid device group"));
+      } else if (!api.syncGroup) {
+        wire::put(response.get(), "error", std::string("group sync unavailable"));
       } else {
-        configure_group_sync(group, functions, hotwordVersion, 0);
+        configureGroup(group, functions, hotwordVersion);
         // The native core schedules synchronization asynchronously. This
         // acknowledges the request, not a completed dictionary download.
         wire::boolean(response.get(), "requested", true);
@@ -655,8 +711,7 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
     } else if (op == "close") {
       auto it = sessions.find(client);
       if (it != sessions.end()) {
-        ((void (*)(uint64_t))syms.at("_wxime_destroy_session"))(
-            it->second->engine);
+        api.destroy(it->second->engine);
         sessions.erase(it);
       }
     } else {
@@ -673,8 +728,7 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
             restoreCursor = previous->second->cursor;
             restoreRevision = previous->second->revision + 1;
           }
-          ((void (*)(uint64_t))syms.at("_wxime_destroy_session"))(
-              previous->second->engine);
+          api.destroy(previous->second->engine);
           sessions.erase(previous);
         }
       }
@@ -684,7 +738,7 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
           transport.reply(source, wire::dump(response.get()));
           continue;
         }
-        auto state = std::make_unique<ServiceSession>();
+        auto state = std::make_unique<ServiceSession>(api);
         state->revision = restoreRevision;
         // Older frontends only understand request replies. Do not drain an
         // asynchronous commit into a pushed message they would discard.
@@ -712,9 +766,7 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
         // 0x28; dictionary registration must select the same scheme.
         uint32_t wubiSolution = std::clamp<int>(
             wire::number(request.get(), "wubi_solution", 0), 0, 2);
-        if (keyboard == 5 &&
-            (!wubiDictionaryAvailable[wubiSolution] ||
-             !configure_wubi_dictionary(wubiSolution))) {
+        if (keyboard == 5 && !selectWubi(wubiSolution)) {
           wire::put(response.get(), "error",
                     std::string("selected Wubi dictionary is unavailable"));
           transport.reply(source, wire::dump(response.get()));
@@ -765,12 +817,10 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
         *(uint32_t *)(config + 0xb8) =
             wire::number(request.get(), "traditional", 0) ? 1 : 0;
         state->keyboard = keyboard;
-        state->engine = create_service_session(config);
+        state->engine = createSession(config);
         if (!state->engine)
           _exit(91);
-        ((void (*)(uint64_t, decltype(&service_listener), void *))syms.at(
-            "_wxime_add_session_listener"))(state->engine, service_listener,
-                                            state.get());
+        api.listen(state->engine, service_listener, state.get());
         sessions[client] = std::move(state);
       }
       auto &s = *sessions.at(client);
@@ -808,22 +858,17 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
           service_input_key(s, key);
         s.cursor = std::min(restoreCursor, s.preedit.size());
         if (s.cursor != s.preedit.size())
-          ((void (*)(uint64_t, uint32_t))syms.at("_wxime_reset_internal_cursor"))(
-              s.engine, uint32_t(s.preedit.size() - s.cursor));
+          api.move(s.engine, uint32_t(s.preedit.size() - s.cursor));
       } else if (op == "predict") {
         auto before = wire::str(request.get(), "before");
         if (before.size() > 4096 || s.pending)
           wire::put(response.get(), "error",
                     std::string("invalid prediction context"));
-        else {
-          using Surround =
-              void (*)(uint64_t, const char *, uint32_t, const char *, uint32_t,
-                       const char *, uint32_t, int);
-          ((Surround)syms.at("_wxime_set_text_around_cursor"))(
-              s.engine, before.data(), before.size(), "", 0, "", 0, 0);
-          ((void (*)(uint64_t))syms.at("_wxime_get_most_likely_sequel"))(
-              s.engine);
-        }
+        else if (api.surround && api.predict) {
+          api.surround(s.engine, before.data(), before.size(), "", 0, "", 0, 0);
+          api.predict(s.engine);
+        } else
+          wire::put(response.get(), "error", std::string("prediction unavailable"));
       } else if (op == "vmode") {
         service_set_mode(s, wire::number(request.get(), "enabled", 1)
                                 ? ServiceMode::Tools : ServiceMode::Spelling);
@@ -855,7 +900,7 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
           service_select(s, 0);
         if (!s.preedit.empty() || !s.selected.empty()) {
           auto raw = s.selected + s.preedit;
-          ((void (*)(uint64_t))syms.at("_wxime_reset_session"))(s.engine);
+          s.api.reset(s.engine);
           std::lock_guard<std::mutex> lock(s.mutex);
           s.commits.push_back(raw);
           clear_service_composition(s);
@@ -890,24 +935,18 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
           wire::put(response.get(), "error", std::string("invalid cursor"));
         else {
           s.cursor = size_t(position) - s.selected.size();
-          ((void (*)(uint64_t, uint32_t))syms.at(
-              "_wxime_reset_internal_cursor"))(
-              s.engine, uint32_t(s.preedit.size() - s.cursor));
+          api.move(s.engine, uint32_t(s.preedit.size() - s.cursor));
         }
       } else if (op == "delete") {
         s.cursor = std::min(s.cursor, s.preedit.size());
         if (s.cursor < s.preedit.size()) {
           const bool selectedPinyin =
               !s.selected.empty() && !s.keyboard && !s.inVMode();
-          ((void (*)(uint64_t, uint32_t))syms.at(
-              "_wxime_reset_internal_cursor"))(
-              s.engine, uint32_t(s.preedit.size() - s.cursor - 1));
+          api.move(s.engine, uint32_t(s.preedit.size() - s.cursor - 1));
           service_drop_last(s, selectedPinyin);
           if (!selectedPinyin) {
             s.preedit.erase(s.cursor, 1);
-            ((void (*)(uint64_t, uint32_t))syms.at(
-                "_wxime_reset_internal_cursor"))(
-                s.engine, uint32_t(s.preedit.size() - s.cursor));
+            api.move(s.engine, uint32_t(s.preedit.size() - s.cursor));
           }
         }
       } else if (op == "select") {
@@ -945,17 +984,8 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
     transport.reply(source, wire::dump(response.get()));
   }
   for (auto &[client, s] : sessions)
-    ((void (*)(uint64_t))syms.at("_wxime_destroy_session"))(s->engine);
-  // 切换词典和销毁会话都会排队执行后台任务。原版没有等待队列排空的
-  // 接口，在退出前等一段无活动的间隔，持续的网络日志也不能阻塞退出。
-  shuttingDown = true;
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  std::mutex shutdownMutex;
-  std::unique_lock<std::mutex> lock(shutdownMutex);
-  while (engineActivity.wait_for(lock, std::chrono::milliseconds(75)) !=
-             std::cv_status::timeout &&
-         std::chrono::steady_clock::now() < deadline) {
-  }
-  lock.unlock();
-  ((void (*)())syms.at("_wxime_finalize"))();
+    api.destroy(s->engine);
+  waitForIdle();
+  api.finalize();
 }
+} // namespace wetype::host
