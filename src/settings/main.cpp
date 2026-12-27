@@ -1,4 +1,3 @@
-#include "../common/appearance.hpp"
 #include "../common/device_functions.hpp"
 #include "../common/punctuation_override.hpp"
 #include "../common/qt_helpers.hpp"
@@ -16,14 +15,11 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QDBusInterface>
-#include <QDBusPendingCall>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
-#include <QFileInfo>
 #include <QFontComboBox>
 #include <QFormLayout>
 #include <QJsonArray>
@@ -36,7 +32,6 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
-#include <QSaveFile>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -82,12 +77,6 @@ static void runAccount(QWidget *owner, const QStringList &arguments,
       });
   wetype::startAccount(process, qEnvironmentVariable("WETYPE_ACCOUNT_TOOL", WETYPE_ACCOUNT_TOOL),
                        arguments);
-}
-static bool writeFile(const QString &name, const QByteArray &bytes) {
-  QDir().mkpath(QFileInfo(name).absolutePath());
-  QSaveFile file(name);
-  return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() &&
-         file.commit();
 }
 static void editPunctuationMappings(QWidget *owner) {
   QDialog dialog(owner);
@@ -145,28 +134,6 @@ static void editPunctuationMappings(QWidget *owner) {
   });
   dialog.exec();
 }
-#if WETYPE_ENABLE_THEME
-static QMap<QString, QString> readAppearance() {
-  QMap<QString, QString> result;
-  QFile file(configDir() + "/conf/classicui.conf");
-  if (!file.open(QIODevice::ReadOnly))
-    return result;
-  for (const auto &line : QString::fromUtf8(file.readAll()).split('\n')) {
-    if (line.trimmed().startsWith('['))
-      break;
-    if (line.trimmed().startsWith('#') || line.trimmed().startsWith(';'))
-      continue;
-    int equals = line.indexOf('=');
-    if (equals <= 0)
-      continue;
-    auto value = line.mid(equals + 1).trimmed();
-    if (value.startsWith('"') && value.endsWith('"'))
-      value = value.mid(1, value.size() - 2);
-    result[line.left(equals).trimmed()] = value;
-  }
-  return result;
-}
-#endif
 static QFrame *rowsCard(const QList<QWidget *> &rows) {
   auto *frame = card();
   auto *layout = new QVBoxLayout(frame);
@@ -603,62 +570,6 @@ static QWidget *voiceShortcutRow(const QString &title, const QString &subtitle,
       });
   return container;
 }
-#if WETYPE_ENABLE_THEME
-static bool applyClassicTheme(int mode, std::optional<int> size,
-                              bool themeChanged, QLabel *status,
-                              const QString &family = {}) {
-  QString path = configDir() + "/conf/classicui.conf";
-  QString backup = configDir() + "/wetype-appearance-backup.json";
-  QFile file(path);
-  QString text;
-  if (file.open(QIODevice::ReadOnly)) {
-    text = QString::fromUtf8(file.readAll());
-  } else if (file.exists()) {
-    status->setText("无法读取外观配置，未更改字体");
-    return false;
-  }
-  if (!QFile::exists(backup)) {
-    QJsonObject object;
-    object["existed"] = QFile::exists(path);
-    object["content"] = text;
-    if (!writeFile(backup, QJsonDocument(object).toJson())) {
-      status->setText("无法备份原主题，未更改配置");
-      return false;
-    }
-  }
-  std::map<std::string, std::string> values;
-  if (themeChanged) {
-    values = {{"Theme", mode == 2 ? "wetypex-dark" : "wetypex-light"},
-              {"DarkTheme", "wetypex-dark"},
-              {"UseDarkTheme", mode == 0 ? "True" : "False"},
-              {"UseAccentColor", "False"},
-              {"PreferTextIcon", "False"}};
-  }
-  if (size || !family.isEmpty()) {
-    auto font = wetype::parseCandidateFont(
-        wetype::classicUiValue(text.toStdString(), "Font").value_or(""));
-    if (!family.isEmpty())
-      font.family = family.toStdString();
-    if (size)
-      font.size = std::to_string(*size);
-    values["Font"] = font.description();
-  }
-  text = QString::fromStdString(
-      wetype::updateClassicUi(text.toStdString(), values));
-  if (!writeFile(path, text.toUtf8())) {
-    status->setText("保存外观失败");
-    return false;
-  }
-  QDBusInterface controller("org.fcitx.Fcitx5", "/controller",
-                            "org.fcitx.Fcitx.Controller1");
-  auto reply = controller.call("ReloadAddonConfig", "classicui");
-  status->setText(reply.type() == QDBusMessage::ErrorMessage
-                      ? "配置已保存，Fcitx5 下次启动时生效"
-                      : "外观已应用");
-  return true;
-}
-
-#endif
 using ToggleSpec = std::tuple<QString, QString, bool>;
 static void runToggleDialog(QWidget *owner, const QString &title,
                             const QList<ToggleSpec> &options) {
@@ -746,7 +657,8 @@ int main(int argc, char **argv) {
   const auto args = app.arguments();
   const auto settings = readSettings();
 #if WETYPE_ENABLE_THEME
-  const auto appearance = readAppearance();
+  const auto appearance = wetype::readClassicAppearance(
+      settings.value("candidate_size").toInt(13), settings.value("theme_mode").toInt(0));
 #endif
   app.setStyleSheet(R"(
     * { font-family:"Microsoft YaHei","Noto Sans CJK SC",sans-serif; font-size:14px; color:#202124; }
@@ -1178,13 +1090,8 @@ int main(int argc, char **argv) {
 #if WETYPE_ENABLE_THEME
   auto *candidateSize = new QSlider(Qt::Horizontal);
   candidateSize->setRange(10, 18);
-  const auto currentFont = wetype::parseCandidateFont(
-      appearance.value("Font").toStdString());
-  bool fontSizeValid = false;
-  const auto fontSize = QString::fromStdString(currentFont.size).toDouble(&fontSizeValid);
-  candidateSize->setValue(fontSizeValid
-                              ? qRound(std::clamp(fontSize, 10.0, 18.0))
-                              : settings.value("candidate_size").toInt(13));
+  const auto &currentFont = appearance.font;
+  candidateSize->setValue(appearance.size);
   auto *fonts = new QFontComboBox;
   fonts->setAccessibleName("候选字体");
   fonts->setEditable(false);
@@ -1223,10 +1130,7 @@ int main(int argc, char **argv) {
   visual.body->addWidget(sliderCard);
   auto *theme = new QComboBox;
   theme->addItems({"跟随系统", "浅色", "深色"});
-  int themeMode = appearance.value("UseDarkTheme", "True") == "True" ? 0
-                  : appearance.value("Theme").contains("dark")       ? 2
-                                                                     : 1;
-  theme->setCurrentIndex(themeMode);
+  theme->setCurrentIndex(appearance.mode);
   visual.body->addWidget(rowsCard({row("主题模式", {}, theme, 48)}));
 #else
   visual.body->addWidget(rowsCard({row(
@@ -1305,18 +1209,24 @@ int main(int argc, char **argv) {
       appearanceStatus->setText("无法使用此字体名称，请换一个字体");
       return;
     }
-    if (applyClassicTheme(theme->currentIndex(), std::nullopt, false,
-                          appearanceStatus, family))
+    if (writeSettings({}, family)) {
       applyFont->setEnabled(false);
+      appearanceStatus->setText("字体已保存");
+    } else
+      appearanceStatus->setText("字体未保存");
   });
   auto appliedSize = std::make_shared<int>(candidateSize->value());
   auto applySize = [=] {
     if (candidateSize->value() == *appliedSize)
       return;
-    if (applyClassicTheme(theme->currentIndex(), candidateSize->value(), false,
-                          appearanceStatus)) {
+    if (writeSetting("candidate_size", candidateSize->value())) {
       *appliedSize = candidateSize->value();
-      writeSetting("candidate_size", candidateSize->value());
+      appearanceStatus->setText("字号已保存");
+    } else {
+      const QSignalBlocker block(candidateSize);
+      candidateSize->setValue(*appliedSize);
+      appearanceStatus->setText("字号未保存");
+      previewFont();
     }
   };
   QObject::connect(candidateSize, &QSlider::sliderReleased, applySize);
@@ -1326,10 +1236,17 @@ int main(int argc, char **argv) {
       applySize();
   });
   QObject::connect(
-      theme, qOverload<int>(&QComboBox::currentIndexChanged), [=](int index) {
+      theme, qOverload<int>(&QComboBox::currentIndexChanged), theme,
+      [=, previous = theme->currentIndex()](int index) mutable {
+        if (writeSetting("theme_mode", index)) {
+          previous = index;
+          appearanceStatus->setText("主题已保存");
+        } else {
+          const QSignalBlocker block(theme);
+          theme->setCurrentIndex(previous);
+          appearanceStatus->setText("主题未保存");
+        }
         previewFont();
-        if (applyClassicTheme(index, std::nullopt, true, appearanceStatus))
-          writeSetting("theme_mode", index);
       });
 #endif
   pages->addWidget(visual.widget);

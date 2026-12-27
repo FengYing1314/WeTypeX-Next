@@ -1,4 +1,4 @@
-#include "../common/appearance.hpp"
+#include "../common/appearance_settings.hpp"
 #include "../common/clipboard_history.hpp"
 #include "../common/json.hpp"
 #include "../common/punctuation_override.hpp"
@@ -1903,53 +1903,6 @@ class WeType : public InputMethodEngineV2 {
       json_object_object_del(j.get(), key);
     engineSettings_ = std::move(j);
     enforceBuildFeatures();
-  }
-  void applyAppearance(bool themeChanged, bool sizeChanged) {
-    if (!WETYPE_ENABLE_THEME || (!themeChanged && !sizeChanged))
-      return;
-    const auto path = wetype::preferences::path().parent_path() / "conf/classicui.conf";
-    std::error_code error;
-    std::filesystem::create_directories(path.parent_path(), error);
-    if (error)
-      return;
-    std::ifstream input(path);
-    if ((std::filesystem::exists(path, error) && !input) || error)
-      return;
-    const std::string text((std::istreambuf_iterator<char>(input)), {});
-    if (input.bad())
-      return;
-    const auto &appearance = *config_.appearance;
-    std::map<std::string, std::string> values;
-    if (themeChanged) {
-      values = {
-          {"Theme", *appearance.theme == wetype_config::ThemeMode::Dark
-                        ? "wetypex-dark"
-                        : "wetypex-light"},
-          {"DarkTheme", "wetypex-dark"},
-          {"UseDarkTheme", *appearance.theme == wetype_config::ThemeMode::System
-                               ? "True"
-                               : "False"},
-          {"UseAccentColor", "False"},
-          {"PreferTextIcon", "False"}};
-    }
-    if (sizeChanged)
-      values["Font"] = wetype::candidateFontWithSize(
-          wetype::classicUiValue(text, "Font").value_or(""),
-          *appearance.candidateSize);
-    const auto updated = wetype::updateClassicUi(text, values);
-    if (updated == text)
-      return;
-    auto temporary = path;
-    temporary += ".tmp";
-    std::ofstream output(temporary, std::ios::trunc);
-    output << updated;
-    output.close();
-    if (!output)
-      return;
-    chmod(temporary.c_str(), 0600);
-    std::filesystem::rename(temporary, path, error);
-    if (!error)
-      instance_->reloadAddonConfig("classicui");
   }
   int64_t pairedGroup(wetype_config::WeTypeConfig *form = nullptr) const {
     auto state = wetype::readJsonFile(stateDirectory() / "sync-state.json");
@@ -4066,6 +4019,13 @@ public:
   }
   const Configuration *getConfig() const override {
     settingsForm_ = config_;
+    if (WETYPE_ENABLE_THEME) {
+      auto *appearance = settingsForm_.appearance.mutableValue();
+      const auto current = wetype::readClassicAppearance(
+          *appearance->candidateSize, int(*appearance->theme));
+      appearance->candidateSize.setValue(current.size);
+      appearance->theme.setValue(wetype_config::ThemeMode(current.mode));
+    }
     settingsGroup_ = pairedGroup(&settingsForm_);
     return &settingsForm_;
   }
@@ -4091,38 +4051,31 @@ public:
   void setConfig(const RawConfig &raw) override {
     finishNumericPreviews();
     const auto before = config_;
-    const auto oldTheme = *config_.appearance->theme;
-    const auto oldSize = *config_.appearance->candidateSize;
     if (!settingsGroup_)
       getConfig();
     const auto group = *settingsGroup_;
     settingsGroup_.reset();
-    config_.devices.setValue(*settingsForm_.devices);
-    config_.load(raw, true);
-    enforceBuildFeatures();
-    const bool themeChanged = *config_.appearance->theme != oldTheme;
-    const bool sizeChanged = *config_.appearance->candidateSize != oldSize;
-    const int enabled = wetype_config::deviceMask(config_);
+    auto edited = settingsForm_;
+    edited.load(raw, true);
+    const int enabled = wetype_config::deviceMask(edited);
     const wetype::DeviceChange devices{wetype_config::deviceMask(settingsForm_) ^ enabled, enabled};
-    auto changes = wetype_config::changedPreferences(before, config_);
+    auto changes = wetype_config::changedPreferences(settingsForm_, edited);
     if (!json_object_object_length(changes.get())) {
-      config_ = before;
       requestDeviceChange(group, devices);
       return;
     }
     using Result = wetype::preferences::Result;
-    const auto saved = wetype::preferences::update(changes.get());
+    const auto saved = wetype::savePreferences(changes.get());
     if (saved != Result::Saved && saved != Result::Unchanged) {
-      config_ = before;
       if (auto *ic = instance_->lastFocusedInputContext())
         showModeInfo(instance_, ic, "偏好未保存，请检查文件大小、格式和写入权限");
       return;
     }
-    config_ = before;
     auto oldEngineSettings = std::move(engineSettings_);
     reloadSettings();
     requestDeviceChange(group, devices);
-    applyAppearance(themeChanged, sizeChanged);
+    if (wetype::changesClassicUi(changes.get()))
+      instance_->reloadAddonConfig("classicui");
     applyConfiguration(before, oldEngineSettings.get());
   }
   void setConfigForInputMethod(const InputMethodEntry &,

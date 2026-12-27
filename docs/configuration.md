@@ -67,7 +67,7 @@ VS Code、Code OSS、VSCodium 和应用明确标记为“禁止拼写检查”�
 | 候选序号样式 | “微信风格”（`1输入`，默认）或“Fcitx 默认”（由主题渲染 `1. 输入`），字段 `candidate_label_style`，值为 `wetype` 或 `fcitx`。只影响显示，数字选词与翻页按键不变。 |
 | 主题 | 跟随系统、浅色、深色 |
 
-外观设置会更新 Fcitx5 Classic UI 的 WeTypeX 主题项。其他输入法与 WeTypeX 共用 Classic UI，主题切换也会改变它们的候选窗口。希望由桌面主题统一管理时，Nix 用户可设置 `enableWeTypeTheme = false`。
+两个入口共用 Fcitx5 Classic UI 的配置。首次修改主题、字号或字体前，程序会把原配置备份到 `$XDG_CONFIG_HOME/fcitx5/wetype-appearance-backup.json`，未设置 `XDG_CONFIG_HOME` 时使用 `~/.config`。指向可写文件的 `classicui.conf` 符号链接会保留。其他输入法与 WeTypeX 共用 Classic UI，主题切换也会改变它们的候选窗口。希望由桌面主题统一管理时，Nix 用户可设置 `enableWeTypeTheme = false`。
 
 ### GNOME 多行候选
 

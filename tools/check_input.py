@@ -229,13 +229,34 @@ def client(kimpanel):
     wait(lambda: settings().get("device_clipboard_sync") is False)
     assert ACCOUNT.read_text().splitlines()[-2:] == ["group-info 0", "set-functions 8 258"]
     print("设备快照、表单过期、换组和显式修改，通过")
+    # 配置管理器可能将共享 Classic UI 配置指向另一个可写文件。
+    if "CandidateSize" in show_settings()["Appearance"]:
+        classic = CONFIG.parent / "conf/classicui.conf"
+        classic.parent.mkdir(exist_ok=True)
+        original = "# fixture\nFont=Sans Bold 11px\n[Other]\nKey=Value\n"
+        external = ROOT / "classic.conf"
+        external.write_text(original)
+        classic.symlink_to(external)
+        set_config("Appearance", "CandidateSize", 17)
+        wait(lambda: settings().get("candidate_size") == 17)
+        assert classic.is_symlink() and external.read_text() == original.replace("11px", "17px")
+        backup = CONFIG.parent / "wetype-appearance-backup.json"
+        assert json.loads(backup.read_bytes()) == {"existed": True, "content": original}
+        classic.unlink()
+        classic.mkdir()
+        set_config("Appearance", "CandidateSize", 14)
+        assert settings()["candidate_size"] == 17
+        assert show_settings()["Appearance"]["CandidateSize"] == "17"
+        classic.rmdir()
+        classic.symlink_to(external)
+        print("共享外观保留符号链接与首次备份，保存失败不更改偏好，通过")
     event_file = ROOT / "ai.log"
     def ai_events():
         if not event_file.exists():
             return []
         return [json.loads(line) for line in event_file.read_text().splitlines()]
     preceding = "测" * 1600 + "fixture"
-    for flag in (8, 1 << 36, 1 << 32, 1 << 12, 1 << 7, 0):
+    for flag in (8, 1 << 36, 1 << 32, 1 << 12, 1 << 7, 1 << 8, 1 << 13, 1 << 14, 0):
         context("SetCapability", "(t)", base | flag)
         context("SetSurroundingText", "(suu)", preceding, len(preceding), len(preceding))
         key("=")
@@ -248,6 +269,12 @@ def client(kimpanel):
     def compose(text):
         for char in text:
             key(char)
+
+    def compose_snapshot(text):
+        # 让整串字母先进入插件，确保首个非空列表属于完整拼写，排除前缀候选。
+        HOLD.touch()
+        compose(text)
+        HOLD.unlink()
 
     def commit(action, expected, release=False):
         commits.clear()
@@ -263,7 +290,7 @@ def client(kimpanel):
     # 先记录本次学习状态下的选中项，再取消并以相同拼写重放快速输入。
     escape, page_down, down, right = 0xff1b, 0xff56, 0xff54, 0xff53
     for spelling, nav in (("shi", page_down), ("zhong", down), ("hao", right)):
-        compose(spelling)
+        compose_snapshot(spelling)
         wait(lambda: len(candidates) >= 3)
         first = candidates[0]
         key(nav)
@@ -422,7 +449,7 @@ def client(kimpanel):
         context("FocusIn")
         wait(lambda: ready.exists() and ready.read_text() == ("offline" if offline else "online"), 55)
         assert show_settings()["Input"]["Standalone"] == str(offline)
-        compose("shi")
+        compose_snapshot("shi")
         wait(lambda: len(candidates) >= 3)
         commit(" ", candidates[0])
     print("丢失配置重载通知后重新聚焦，双向切换联网策略并可正常输入，通过")
@@ -462,7 +489,7 @@ def client(kimpanel):
     context("SetCapability", "(t)", base & ~(1 << 39))
 
     def grid_start():
-        compose("shi")
+        compose_snapshot("shi")
         wait(lambda: table and len(table[0]) == 5)
         key(page_down)
         wait(lambda: len(table[0]) == 15 and table[1] == 5)

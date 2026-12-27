@@ -129,9 +129,13 @@ inline CandidateFont parseCandidateFont(std::string font) {
   return result;
 }
 
-inline std::string candidateFontWithSize(std::string font, int size) {
+inline std::string updateCandidateFont(std::string font, std::optional<int> size,
+                                       const std::string &family = {}) {
   auto value = parseCandidateFont(std::move(font));
-  value.size = std::to_string(size);
+  if (size)
+    value.size = std::to_string(*size);
+  if (!family.empty())
+    value.family = family;
   return value.description();
 }
 } // namespace wetype

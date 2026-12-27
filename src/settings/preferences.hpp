@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../common/preferences.hpp"
+#include "../common/appearance_settings.hpp"
 #include "../common/qt_helpers.hpp"
 #include <QAbstractButton>
 #include <QApplication>
@@ -21,14 +21,20 @@ inline QJsonObject readSettings() {
       .object();
 }
 
-inline bool writeSettings(const QJsonObject &changes) {
+inline void reloadAddon(const QString &addon) {
+  auto message = QDBusMessage::createMethodCall(
+      "org.fcitx.Fcitx5", "/controller", "org.fcitx.Fcitx.Controller1",
+      "ReloadAddonConfig");
+  message << addon;
+  QDBusConnection::sessionBus().asyncCall(message);
+}
+
+inline bool writeSettings(const QJsonObject &changes, const QString &family = {}) {
   auto patch = wire::parse(
       QJsonDocument(changes).toJson(QJsonDocument::Compact).toStdString());
   using Result = wetype::preferences::Result;
-  const auto result = wetype::preferences::update(patch.get());
-  if (result == Result::Unchanged)
-    return true;
-  if (result != Result::Saved) {
+  const auto result = wetype::savePreferences(patch.get(), family.toStdString());
+  if (result != Result::Saved && result != Result::Unchanged) {
     const auto reason = result == Result::TooLarge ? "偏好内容超过 16 KiB。"
                         : result == Result::Invalid
                             ? "无法读取现有偏好，请检查文件内容与权限。"
@@ -36,11 +42,10 @@ inline bool writeSettings(const QJsonObject &changes) {
     QMessageBox::warning(QApplication::activeWindow(), "设置未保存", reason);
     return false;
   }
-  auto message = QDBusMessage::createMethodCall(
-      "org.fcitx.Fcitx5", "/controller", "org.fcitx.Fcitx.Controller1",
-      "ReloadAddonConfig");
-  message << QStringLiteral("wetypex");
-  QDBusConnection::sessionBus().asyncCall(message);
+  if (result == Result::Saved)
+    reloadAddon(QStringLiteral("wetypex"));
+  if (wetype::changesClassicUi(patch.get()) || !family.isEmpty())
+    reloadAddon(QStringLiteral("classicui"));
   return true;
 }
 

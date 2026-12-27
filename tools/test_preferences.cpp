@@ -117,6 +117,37 @@ int main(int argc, char **argv) {
   struct stat st{};
   check(!stat(path().c_str(), &st) && (st.st_mode & 0777) == 0600,
         "用户文件权限");
+  if (WETYPE_ENABLE_THEME) {
+    const auto configDir = path().parent_path();
+    const auto classic = configDir / "conf/classicui.conf";
+    const auto backup = configDir / "wetype-appearance-backup.json";
+    std::filesystem::create_directories(classic.parent_path());
+    const std::string content = "Font=Sans Bold 12.5px\r\n[Other]\r\nKey=value\r\n";
+    check(wetype::replacePrivateFile(classic, content), "预置共享主题");
+    check(wetype::readClassicAppearance(10, 0).size == 13, "小数字号与设置页统一取整");
+    check(settings_ui::writeSetting("theme_mode", 2), "设置页改主题");
+    check(wire::str(wetype::readJsonFile(backup).get(), "content") == content,
+          "备份保留完整原文");
+    check(settings_ui::writeSettings({}, "测试字体"), "设置页单独改字体");
+    auto size = wire::object();
+    wire::put(size.get(), "candidate_size", 17);
+    check(wetype::savePreferences(size.get()) == Result::Saved, "原生表单改字号");
+    const auto applied = wetype::readClassicAppearance(10, 0);
+    check(applied.font.description() == "测试字体 Bold 17px" && applied.mode == 2 &&
+              wire::str(wetype::readJsonFile(backup).get(), "content") == content,
+          "应用字号须保留字体、单位、主题和首次备份");
+    if (geteuid() != 0) {
+      // 偏好父目录只读，已存在的共享外观目录仍可写。
+      chmod(configDir.c_str(), 0555);
+      wire::put(size.get(), "candidate_size", 11);
+      const auto result = wetype::savePreferences(size.get());
+      chmod(configDir.c_str(), 0700);
+      check(result == Result::WriteError &&
+                wetype::readClassicAppearance(10, 0).size == 17 &&
+                wire::number(read().get(), "candidate_size") == 17,
+            "偏好保存失败时恢复原共享文件");
+    }
+  }
   namespace history = wetype::clipboard_history;
   const auto state = path().parent_path() / "test-state";
   const auto file = state / "clipboard-history.json";

@@ -20,11 +20,11 @@ int main() {
   expect(updateClassicUi(config, {{"Font", font.description()}}),
          "# keep\r\nFont=" + font.description() +
              "\r\nMenuFont=Sans 11\r\n[Section]\r\nFont=Mono 10\r\n");
-  expect(candidateFontWithSize(original, 17),
+  expect(updateCandidateFont(original, 17),
          R"("Noto Sans CJK SC Bold Italic 17px @wght=600 #liga=1")");
-  expect(candidateFontWithSize("Sans,文泉驿等宽微米黑 Semi-Bold 14", 12),
+  expect(updateCandidateFont("Sans,文泉驿等宽微米黑 Semi-Bold 14", 12),
          "Sans,文泉驿等宽微米黑 Semi-Bold 12");
-  expect(candidateFontWithSize("", 14), "Sans 14");
+  expect(updateCandidateFont("", 14), "Sans 14");
   expect(classicUiValue(updateClassicUi(config, {{"Theme", "wetypex-dark"}}),
                         "Font").value(), original);
 }

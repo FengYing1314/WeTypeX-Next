@@ -47,10 +47,9 @@ inline wire::Json read() {
 
 enum class Result { Saved, Unchanged, Invalid, TooLarge, WriteError };
 
-inline Result store(std::filesystem::path target, json_object *settings) {
-  const auto bytes = wire::dump(settings);
-  if (bytes.size() > maxBytes)
-    return Result::TooLarge;
+inline Result store(std::filesystem::path target, const std::string &bytes) {
+  if (bytes.empty())
+    return Result::Unchanged;
   std::error_code error;
   if (std::filesystem::is_symlink(target, error)) {
     target = std::filesystem::canonical(target, error);
@@ -61,7 +60,8 @@ inline Result store(std::filesystem::path target, json_object *settings) {
 }
 
 // 插件和设置页可能同时保存。短暂锁定稳定的父目录，在锁内仅合并本次改动。
-inline Result update(json_object *changes) {
+template <typename Commit = decltype(&store)>
+inline Result update(json_object *changes, Commit commit = store) {
   if (!changes || !json_object_is_type(changes, json_type_object))
     return Result::Invalid;
   const auto target = path();
@@ -90,6 +90,9 @@ inline Result update(json_object *changes) {
       changed = true;
     }
   }
-  return changed ? store(target, settings.get()) : Result::Unchanged;
+  const auto bytes = changed ? wire::dump(settings.get()) : std::string{};
+  if (bytes.size() > maxBytes)
+    return Result::TooLarge;
+  return commit(target, bytes);
 }
 } // namespace wetype::preferences
