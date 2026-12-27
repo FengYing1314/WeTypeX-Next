@@ -273,47 +273,6 @@ index 78db7df6..fcfee46c 100644
  WORKER_STATUS = None
  WORKER_FD = None
  
-@@ -24,14 +28,26 @@ def install_ui_resources(archive, data):
-     with zipfile.ZipFile(archive) as z:
-         assets={}
-         system_theme_root=next((path for path in (
--            pathlib.Path(__file__).resolve().parent.parent/'fcitx5/themes',
--            pathlib.Path('/usr/share/fcitx5/themes'),
--            pathlib.Path('/usr/local/share/fcitx5/themes'))
-+            pathlib.Path('@NIX_OUT@/share/fcitx5/themes'),)
-             if (path/'wetypex-light/theme.conf').is_file()),None)
-         if system_theme_root:
-             for theme in ('wetypex-light','wetypex-dark'):
--                shutil.copytree(system_theme_root/theme,
--                                data/'fcitx5/themes'/theme,dirs_exist_ok=True)
-+                # Copy data without inheriting the Nix store's read-only modes.
-+                theme_source=system_theme_root/theme
-+                theme_target=data/'fcitx5/themes'/theme
-+                if theme_target.is_symlink():
-+                    continue
-+                theme_target.mkdir(parents=True,exist_ok=True)
-+                theme_target.chmod(theme_target.stat().st_mode | 0o700)
-+                for source in theme_source.rglob('*'):
-+                    target=data/'fcitx5/themes'/theme/source.relative_to(theme_source)
-+                    if source.is_dir():
-+                        target.mkdir(parents=True,exist_ok=True)
-+                        target.chmod(target.stat().st_mode | 0o700)
-+                    elif source.is_file():
-+                        target.parent.mkdir(parents=True,exist_ok=True)
-+                        temporary=target.with_suffix(target.suffix+'.tmp')
-+                        temporary.write_bytes(source.read_bytes());temporary.replace(target)
-         for name, original in {'input':'icon_setup_sidebar_keyboard.svg',
-                                'voice':'icon_setup_sidebar_microphone.svg',
-                                'phrases':'icon_setup_sidebar_changyongyu.svg',
-@@ -88,6 +104,8 @@ def install_ui_resources(archive, data):
-         candidate=prefix+'candidate/icons/'
-         for theme,variant in (('wetypex-light','light'),
-                               ('wetypex-dark','dark')):
-+            if (data/'fcitx5/themes'/theme).is_symlink():
-+                continue
-             assets['fcitx5/themes/'+theme+'/next.svg']=(
-                 candidate+'bubble_normal_arrow_lower_'+variant+'.svg')
-             assets['fcitx5/themes/'+theme+'/prev.svg']=(
 @@ -270,7 +288,7 @@ def validate_runtime(target,user_snapshot=None,report=None,converted_snapshot=No
          fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
          with os.fdopen(fd,'wb') as stream:stream.write(result.stderr[-262144:])

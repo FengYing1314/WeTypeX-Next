@@ -18,6 +18,21 @@ import zipfile
 WORKER_STATUS = None
 WORKER_FD = None
 
+def install_theme_file(path, contents):
+    """只补缺失文件，保留自定义主题和用户管理的符号链接。"""
+    if path.parent.is_symlink() or path.is_symlink() or path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # 不继承只读包目录/文件的权限，也不覆盖并发创建的同名文件。
+    with tempfile.NamedTemporaryFile(dir=path.parent) as output:
+        output.write(contents)
+        output.flush()
+        try:
+            os.link(output.name, path)
+        except FileExistsError:
+            pass
+
+
 def install_ui_resources(archive, data):
     """Install verified original UI assets in user data; WeTypeX keeps its own icon."""
     prefix='WeType.app/Contents/MacOS/WeTypeSettings.app/Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/assets/modules/'
@@ -30,8 +45,12 @@ def install_ui_resources(archive, data):
             if (path/'wetypex-light/theme.conf').is_file()),None)
         if system_theme_root:
             for theme in ('wetypex-light','wetypex-dark'):
-                shutil.copytree(system_theme_root/theme,
-                                data/'fcitx5/themes'/theme,dirs_exist_ok=True)
+                directory = system_theme_root / theme
+                if directory.is_dir():
+                    for source in directory.iterdir():
+                        if source.is_file():
+                            install_theme_file(data / 'fcitx5/themes' / theme / source.name,
+                                               source.read_bytes())
         for name, original in {'input':'icon_setup_sidebar_keyboard.svg',
                                'voice':'icon_setup_sidebar_microphone.svg',
                                'phrases':'icon_setup_sidebar_changyongyu.svg',
@@ -115,7 +134,11 @@ def install_ui_resources(archive, data):
                      'img_connection_pc_to_phone_dark.png','img_connection_pc_to_pc_dark.png'):
             assets['fcitx5-wetypex/ui/transfer-images/'+name]=transfer+'images/'+name
         for relative, member in assets.items():
-            path=data/relative;path.parent.mkdir(parents=True,exist_ok=True)
+            path = data / relative
+            if relative.startswith('fcitx5/themes/'):
+                install_theme_file(path, z.read(member))
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
             temporary=path.with_suffix(path.suffix+'.tmp');temporary.write_bytes(z.read(member));temporary.replace(path)
         candidate_images=prefix+'candidate/icons/emoji_'
         for member in z.namelist():
