@@ -30,6 +30,7 @@ CONFIG = ROOT / "config/fcitx5/wetypex.json"
 STATE = ROOT / "isolated-state"
 HOLD = ROOT / "hold"
 ACCOUNT = ROOT / "account.log"
+VOICE = STATE / "voice-inbox.json"
 
 
 def launch():
@@ -46,7 +47,7 @@ def launch():
         (root / "fonts").mkdir()
         (root / "fonts.conf").write_text("<fontconfig><dir>/test/fonts</dir><cachedir>/test/cache</cachedir></fontconfig>")
         (root / "config/fcitx5/profile").write_text(PROFILE)
-        (root / CONFIG.relative_to(ROOT)).write_text('{"auto_update":false,"smart_input":true,"auto_space":true,"auto_space_digit":true}')
+        (root / CONFIG.relative_to(ROOT)).write_text('{"auto_update":false,"smart_input":true,"auto_space":true,"auto_space_digit":true,"voice_launch_key":"F8"}')
         (root / "isolated-state/sync-state.json").write_text('{"group_id":8,"func_switch":3}')
         (root / "config/fcitx5/wetype-local.tsv").write_text("dizhang\t第5章\n", encoding="utf-8")
         shutil.copy(__file__, root / "client.py")
@@ -81,6 +82,12 @@ def launch():
         subprocess.run(command, env=env, check=True, timeout=200)
 
 
+def publish_voice(message):
+    path = VOICE.with_suffix(".tmp")
+    path.write_text(json.dumps(message))
+    path.replace(VOICE)
+
+
 def helper(role, args):
     if role == "backend":
         offline = bool(json.loads(CONFIG.read_bytes()).get("standalone"))
@@ -95,6 +102,14 @@ def helper(role, args):
                 sys.stdout.buffer.flush()
                 if b'"ready"' in line:
                     (ROOT / "ready").write_text("offline" if offline else "online")
+    elif role == "voice":
+        if args[0] == "start":
+            publish_voice(dict(session=int(args[1]), epoch=int(args[2]), token=args[3],
+                               version=1, state="recording", text=""))
+        elif args[0] == "finish":
+            message = json.loads(VOICE.read_bytes())
+            assert message["token"] == args[1]
+            publish_voice(dict(message, version=2, state="final", text="第5章"))
     elif role == "vmode":
         if (ROOT / "native-menu").exists():
             raise SystemExit(69)
@@ -304,6 +319,31 @@ def client(kimpanel):
     print("原生菜单隐藏已关闭的剪贴板历史，开启后保留原文，通过")
 
     enter, backspace = 0xff0d, 0xff08
+
+    # 语音助手只发布合成消息。首个快捷键需先提交排队中的普通拼写。
+    voice_key = 0xffc5  # F8
+    context("SetSurroundingText", "(suu)", " ", 1, 1)
+    commits.clear()
+    HOLD.touch()
+    compose("ni")
+    key(voice_key)
+    HOLD.unlink()
+    wait(lambda: VOICE.exists() and commits)
+    assert commits == ["ni"], commits
+    commit(enter, "第5章")
+    terminal = json.loads(VOICE.read_bytes())
+    publish_voice(dict(terminal, version=3, text="重复结果"))
+    key(voice_key)
+    wait(lambda: json.loads(VOICE.read_bytes())["token"] != terminal["token"])
+    cancelled = json.loads(VOICE.read_bytes())
+    key(escape)
+    publish_voice(dict(cancelled, version=4, state="final", text="迟到结果"))
+    compose("dizhang")
+    wait(lambda: "第5章" in candidates)
+    assert commits == ["第5章"], commits
+    key(escape)
+    wait(lambda: not candidates)
+    print("语音前先提交未完成拼写，Enter 只提交一次，取消后拒绝迟到结果，通过")
 
     def calendar_ready():
         return len(candidates) >= 4 and candidates[0][:4].isdigit()

@@ -440,8 +440,7 @@ struct State : InputContextProperty {
   // once and never cleared, so rules that need more than a neighbour can skip
   // themselves on frontends that only ever give the cached tail.
   bool sawWindow = false;
-  TrackableObjectReference<InputContext> ic;
-  State(uint64_t n, InputContext &context) : id(n), ic(context.watch()) {}
+  explicit State(uint64_t n) : id(n) {}
 };
 static void clearDisplayState(State *state) {
   state->navigation = {};
@@ -705,7 +704,7 @@ class WeType : public InputMethodEngineV2 {
   RuntimePhase runtimePhase_ = RuntimePhase::Idle;
   pid_t runtimeWorker_ = -1, runtimeSync_ = -1;
   uint64_t runtimePollAt_ = 0, runtimeRetryAt_ = 0, lastKeyAt_ = 0;
-  uint64_t runtimeDrainAt_ = 0;
+  uint64_t runtimeDrainAt_ = 0, heartbeatAt_ = 0;
   bool runtimePending_ = false;
   struct PendingDeviceChange {
     int64_t group;
@@ -2215,12 +2214,10 @@ class WeType : public InputMethodEngineV2 {
     }
     if (voiceStatusUntil_ && now(CLOCK_MONOTONIC) >= voiceStatusUntil_)
       cancelVoice();
-    std::ifstream input(stateDirectory() / "voice-inbox.json");
-    std::string bytes((std::istreambuf_iterator<char>(input)), {});
-    if (bytes.empty() || bytes.size() > 65536)
+    if (!voicePending_ || voiceToken_.empty())
       return;
-    auto message = wire::parse(bytes);
-    if (voiceToken_.empty() || wire::str(message.get(), "token") != voiceToken_)
+    auto message = wetype::readJsonFile(stateDirectory() / "voice-inbox.json", 65536);
+    if (wire::str(message.get(), "token") != voiceToken_)
       return;
     auto version = uint64_t(wire::number(message.get(), "version"));
     auto text = wire::str(message.get(), "text");
@@ -2235,8 +2232,10 @@ class WeType : public InputMethodEngineV2 {
     const auto session = uint64_t(wire::number(message.get(), "session"));
     const auto epoch = uint64_t(wire::number(message.get(), "epoch"));
     auto it = contexts_.find(session);
-    if (it == contexts_.end())
+    if (it == contexts_.end()) {
+      cancelVoice();
       return;
+    }
     auto *ic = it->second.get();
     if (!ic || !ic->hasFocus() ||
         ic->capabilityFlags().test(CapabilityFlag::Password)) {
@@ -2594,12 +2593,10 @@ class WeType : public InputMethodEngineV2 {
     return true;
   }
   void receiveVModeAction() {
-    auto path = stateDirectory() / "vmode-action.json";
-    std::ifstream input(path);
-    std::string bytes((std::istreambuf_iterator<char>(input)), {});
-    if (bytes.empty() || bytes.size() > 65536)
+    const auto path = stateDirectory() / "vmode-action.json";
+    auto message = wetype::readJsonFile(path, 65536);
+    if (!message)
       return;
-    auto message = wire::parse(bytes);
     const auto session = uint64_t(wire::number(message.get(), "session"));
     const auto epoch = uint64_t(wire::number(message.get(), "epoch"));
     std::error_code error;
@@ -2657,9 +2654,12 @@ class WeType : public InputMethodEngineV2 {
     }
   }
   void pollVModeWindow() {
+    if (!vModeSession_)
+      return;
     // Consume a button action before reaping the window that wrote it.
-    receiveVModeAction();
-    if (vModeChild_ <= 0 && !vModeNative_)
+    if (!vModeNative_)
+      receiveVModeAction();
+    if (!vModeSession_)
       return;
     const auto it = contexts_.find(vModeSession_);
     auto *ic = it == contexts_.end() ? nullptr : it->second.get();
@@ -2702,7 +2702,8 @@ class WeType : public InputMethodEngineV2 {
   }
   State *state(InputContext *ic) {
     auto *s = ic->propertyFor(&factory_);
-    contexts_[s->id] = ic->watch();
+    if (!contexts_.count(s->id))
+      contexts_.emplace(s->id, ic->watch());
     return s;
   }
   bool inlinePreeditEnabled(InputContext *ic) const {
@@ -3097,32 +3098,25 @@ class WeType : public InputMethodEngineV2 {
       if (time < runtimePollAt_)
         return false;
       runtimePollAt_ = time + 1000000;
-      // A fresh heartbeat lets settings distinguish a live-upgrade capable
-      // frontend from a pre-upgrade Fcitx process still using the old module.
-      std::error_code clientError;
-      std::filesystem::create_directories(runtimeRoot(), clientError);
-      if (!clientError) {
-        auto report = wire::object();
-        wire::put(report.get(), "protocol", 1);
-        wire::put(report.get(), "pid", static_cast<int>(getpid()));
-        wire::put(report.get(), "updated_at", static_cast<int64_t>(std::time(nullptr)));
-        const auto path = runtimeRoot() / "runtime-client.json";
-        const auto temporary = runtimeRoot() / (".runtime-client-" + std::to_string(getpid()));
-        std::ofstream output(temporary, std::ios::trunc);
-        chmod(temporary.c_str(), 0600);
-        output << wire::dump(report.get()) << '\n';
-        output.close();
-        if (output)
-          std::filesystem::rename(temporary, path, clientError);
+      // 设置窗口按十秒判断前端是否在线。心跳不需要随每次待办检查重写。
+      if (time >= heartbeatAt_) {
+        heartbeatAt_ = time + 3000000;
+        std::error_code error;
+        std::filesystem::create_directories(runtimeRoot(), error);
+        if (!error) {
+          auto report = wire::object();
+          wire::put(report.get(), "protocol", 1);
+          wire::put(report.get(), "pid", static_cast<int>(getpid()));
+          wire::put(report.get(), "updated_at", static_cast<int64_t>(std::time(nullptr)));
+          wetype::replacePrivateFile(runtimeRoot() / "runtime-client.json",
+                                     wire::dump(report.get()) + '\n');
+        }
       }
-      std::ifstream file(runtimeRoot() / "runtime-pending.json");
-      std::string bytes(16385, '\0');
-      file.read(bytes.data(), bytes.size());
-      bytes.resize(file.gcount());
-      auto pending = bytes.size() <= 16384 ? wire::parse(bytes) : wire::Json{};
-      runtimePending_ = pending && !wire::str(pending.get(), "generation").empty();
+      auto pending = wetype::readJsonFile(runtimeRoot() / "runtime-pending.json", 16384);
+      runtimePending_ = pending && !wire::str(pending.get(), "generation").empty() &&
+                        wire::str(pending.get(), "error").empty();
       if (!runtimePending_ || time < runtimeRetryAt_ ||
-          !wire::str(pending.get(), "error").empty() || voicePending_ ||
+          voicePending_ ||
           time < lastKeyAt_ + 2000000 || !outbound_.empty())
         return false;
       for (const auto &[id, ref] : contexts_)
@@ -3795,8 +3789,8 @@ class WeType : public InputMethodEngineV2 {
 
 public:
   explicit WeType(Instance *instance)
-      : instance_(instance), factory_([this](InputContext &ic) {
-          return new State(++nextId_, ic);
+      : instance_(instance), factory_([this](InputContext &) {
+          return new State(++nextId_);
         }) {
     reloadSettings();
 #ifdef WETYPE_HAVE_KIMPANEL_DBUS
@@ -3995,37 +3989,44 @@ public:
           bool pending = false;
           bool focused = false;
           uint64_t panelWake = 0;
-          for (auto &[id, ref] : contexts_)
-            if (auto *ic = ref.get()) {
-              auto *s = ic->propertyFor(&factory_);
-              if (s->hotwordsRetry && time >= s->hotwordsRetry) {
-                s->hotwordsRetry = 0;
-                if (s->active && ic->hasFocus() && s->vMenu == VMenu::Hotwords &&
-                    !ic->capabilityFlags().test(CapabilityFlag::Password))
-                  send(ic, "hotword_list");
-              }
-              if (s->initialPanelDeadline) {
-                if (!s->active || !ic->hasFocus() ||
-                    ic->capabilityFlags().test(CapabilityFlag::Password)) {
-                  s->initialPanelDeadline = 0;
-                } else if (time >= s->initialPanelDeadline)
-                  panel(ic, s);
-                if (s->initialPanelDeadline &&
-                    (!panelWake || s->initialPanelDeadline < panelWake))
-                  panelWake = s->initialPanelDeadline;
-              }
-              focused |= s->active && ic->hasFocus() &&
-                         !ic->capabilityFlags().test(CapabilityFlag::Password);
-              pending |= s->active && s->seq > s->applied;
-              if (networkEnabled() && *config_.input->cloudCandidates &&
-                  !backendUpdates_ && ready_ && s->active && ic->hasFocus() &&
-                  !s->preedit.empty() && s->seq == s->applied &&
-                  time < s->cloudPollUntil &&
-                  time >= s->lastCloudPoll + 100000) {
-                s->lastCloudPoll = time;
-                send(ic, "poll");
-              }
+          for (auto it = contexts_.begin(); it != contexts_.end();) {
+            auto *ic = it->second.get();
+            if (!ic) {
+              if (voicePending_ && it->first == voiceSession_)
+                cancelVoice();
+              it = contexts_.erase(it);
+              continue;
             }
+            ++it;
+            auto *s = ic->propertyFor(&factory_);
+            if (s->hotwordsRetry && time >= s->hotwordsRetry) {
+              s->hotwordsRetry = 0;
+              if (s->active && ic->hasFocus() && s->vMenu == VMenu::Hotwords &&
+                  !ic->capabilityFlags().test(CapabilityFlag::Password))
+                send(ic, "hotword_list");
+            }
+            if (s->initialPanelDeadline) {
+              if (!s->active || !ic->hasFocus() ||
+                  ic->capabilityFlags().test(CapabilityFlag::Password)) {
+                s->initialPanelDeadline = 0;
+              } else if (time >= s->initialPanelDeadline)
+                panel(ic, s);
+              if (s->initialPanelDeadline &&
+                  (!panelWake || s->initialPanelDeadline < panelWake))
+                panelWake = s->initialPanelDeadline;
+            }
+            focused |= s->active && ic->hasFocus() &&
+                       !ic->capabilityFlags().test(CapabilityFlag::Password);
+            pending |= s->active && s->seq > s->applied;
+            if (networkEnabled() && *config_.input->cloudCandidates &&
+                !backendUpdates_ && ready_ && s->active && ic->hasFocus() &&
+                !s->preedit.empty() && s->seq == s->applied &&
+                time < s->cloudPollUntil &&
+                time >= s->lastCloudPoll + 100000) {
+              s->lastCloudPoll = time;
+              send(ic, "poll");
+            }
+          }
           if (child_ > 0 && (!ready_ || pending) &&
               time >= activity_ + (ready_ ? 30000000 : 180000000))
             fail();
@@ -4923,7 +4924,7 @@ public:
           (sym == FcitxKey_period || sym == FcitxKey_comma ||
            sym == FcitxKey_colon || sym == FcitxKey_space)) ||
          (replayingCursor_ && s->pendingPairKey &&
-          scalar == s->pendingPairKey));
+          scalar == static_cast<unsigned char>(s->pendingPairKey)));
     // Preserve the application's own native events while no IM text is
     // waiting. Only text that could overtake them needs to be queued.
     const bool nativeClientKey =
