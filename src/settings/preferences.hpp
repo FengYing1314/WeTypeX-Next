@@ -12,6 +12,18 @@
 #include <QSignalBlocker>
 
 namespace settings_ui {
+// Qt 5 的 QJsonValue 用 double 存数值。先在整数域取出界面需要的开关位，
+// 组号只参与显示、比较和命令参数拼接，保留十进制原值。
+inline QJsonObject deviceData(wire::Json data) {
+  if (!data || !json_object_is_type(data.get(), json_type_object))
+    return {};
+  if (wire::get(data.get(), "group_id"))
+    wire::put(data.get(), "group_id", std::to_string(wire::number(data.get(), "group_id")));
+  if (wire::get(data.get(), "func_switch"))
+    wire::put(data.get(), "func_switch", wire::number(data.get(), "func_switch") & 7);
+  return QJsonDocument::fromJson(QByteArray::fromStdString(wire::dump(data.get()))).object();
+}
+
 inline QJsonObject readSettings() {
   auto settings = wetype::preferences::read();
   if (!settings)

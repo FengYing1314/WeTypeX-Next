@@ -51,6 +51,10 @@ int main(int argc, char **argv) {
   auto offline = display;
   offline.input.mutableValue()->standalone.setValue(true);
   check(!wetype_config::sameEngineSettings(display, offline), "无云候选也要切换联网策略");
+  auto snapshot = settings_ui::deviceData(
+      wire::parse(R"({"group_id":9007199254740993,"func_switch":9007199254740997})"));
+  check(snapshot.value("group_id").toString() == "9007199254740993" &&
+            snapshot.value("func_switch").toInt() == 5, "Qt 不得舍入组号或丢失开关低位");
   auto device = before;
   device.devices.mutableValue()->dictionarySync.setValue(true);
   check(!json_object_object_length(

@@ -70,8 +70,7 @@ static void runAccount(QWidget *owner, const QStringList &arguments,
   wetype::onProcessDone(
       process, owner,
       [process, done = std::move(done)](int code, QProcess::ExitStatus) {
-        auto result =
-            QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+        auto result = deviceData(wire::parse(process->readAllStandardOutput().toStdString()));
         done(code, result);
         process->deleteLater();
       });
@@ -1388,7 +1387,7 @@ int main(int argc, char **argv) {
     runAccount(&window, {"sync-now"},
                [&, syncNow](int code, const QJsonObject &result) {
                  requestingSync = false;
-                 syncNow->setEnabled(wetype::jsonInteger(syncState.value("group_id")) > 0 &&
+                 syncNow->setEnabled(syncState.value("group_id").toString().toLongLong() > 0 &&
                                      !wetype::settingBool(readSettings().value("standalone")));
                  if (!code && result.value("requested").toBool())
                    QMessageBox::information(
@@ -1410,19 +1409,19 @@ int main(int argc, char **argv) {
   };
   auto bindFunction = [&](Toggle *control, wetype::DeviceFunction field) {
     QObject::connect(control, &QAbstractButton::toggled, &window, [&, field](bool checked) {
-      const auto group = wetype::jsonInteger(syncState.value("group_id"));
+      const auto group = syncState.value("group_id").toString();
       updatingFunctions = true;
       for (auto *button : {clipboardSync, dictionarySync, phraseSync})
         button->setEnabled(false);
       runAccount(
-          &window, {"sync-now", "--set-functions", QString::number(group),
+          &window, {"sync-now", "--set-functions", group,
                     QString::number(field.bit), QString::number(checked ? field.bit : 0)},
           [&, group, field, checked](int code, const QJsonObject &result) {
             updatingFunctions = false;
-            if (group != wetype::jsonInteger(syncState.value("group_id")) ||
+            if (group != syncState.value("group_id").toString() ||
                 code || !result.value("ok").toBool() ||
-                wetype::jsonInteger(result.value("group_id")) != group) {
-              showFunctions(int(wetype::jsonInteger(syncState.value("func_switch")) & 7));
+                result.value("group_id").toString() != group) {
+              showFunctions(syncState.value("func_switch").toInt());
               QMessageBox::warning(&window, "设备开关未保存", result.value("error").toString(
                   "请检查配对状态与网络后重试。"));
               return;
@@ -1471,10 +1470,11 @@ int main(int argc, char **argv) {
   associate->setStyleSheet("color:#00bf83;border:1px solid "
                            "#e9e9e9;background:white;min-height:42px;");
   auto refreshDevices = [&] {
-    const auto state = readJsonObject(syncDirectory + "sync-state.json");
+    const auto state = deviceData(wetype::readJsonFile(
+        QFile::encodeName(syncDirectory + "sync-state.json").constData()));
     const auto runtime = readJsonObject(syncDirectory + "sync-runtime.json");
     const bool online = !wetype::settingBool(readSettings().value("standalone"));
-    const bool paired = wetype::jsonInteger(state.value("group_id")) > 0;
+    const bool paired = state.value("group_id").toString().toLongLong() > 0;
     const bool error = state.value("error").toInt() ||
                        state.value("service_error").toInt() ||
                        runtime.value("group_error").toBool() ||
@@ -1489,7 +1489,7 @@ int main(int argc, char **argv) {
     if (!updatingFunctions &&
         (state.value("group_id") != syncState.value("group_id") ||
          state.value("func_switch") != syncState.value("func_switch")))
-      showFunctions(int(wetype::jsonInteger(state.value("func_switch")) & 7));
+      showFunctions(state.value("func_switch").toInt());
     suggestPairing->setVisible(!paired);
     if (state.value("devices") != syncState.value("devices")) {
       auto *layout = deviceRows->layout();
