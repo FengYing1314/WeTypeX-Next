@@ -1,22 +1,35 @@
 #!/usr/bin/env python3
 """使用合成发布列表检查适配层更新，测试期间不访问网络。"""
-import importlib.util
 import json
 import os
 import tempfile
 import unittest
-from importlib.machinery import SourceFileLoader
+from types import ModuleType
 from pathlib import Path
 from unittest.mock import patch
 
 
 SOURCE = Path(__file__).resolve().parents[1] / 'scripts/fcitx5-wetypex-update.py.in'
-SPEC = importlib.util.spec_from_loader('updater', SourceFileLoader('updater', str(SOURCE)))
-updater = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(updater)
+
+
+def updater_module(enabled):
+    template = SOURCE.read_text(encoding='utf-8')
+    source = template.replace('@WETYPE_PACKAGE_UPDATES_VALUE@', str(enabled))
+    module = ModuleType('updater')
+    exec(compile(source, str(SOURCE), 'exec'), vars(module))
+    return module
+
+
+updater = updater_module(True)
 
 
 class AdapterUpdateTests(unittest.TestCase):
+    def test_package_manager_owns_adapter_updates(self):
+        managed = updater_module(False)
+        with patch.object(managed, 'request_bytes') as request:
+            self.assertEqual(managed.check_only()['status'], 'managed')
+            request.assert_not_called()
+
     def test_empty_repository_is_not_an_update_failure(self):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(updater, 'linux_family', return_value='arch'), \

@@ -239,6 +239,7 @@
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_INSTALL_LIBDIR=lib",
         "-DWETYPE_FLATPAK=ON",
+        "-DWETYPE_PACKAGE_UPDATES=OFF",
         "-DWETYPE_QT_VERSION=6",
         "-DWETYPE_LAYER_SHELL=OFF",
         "-DWETYPE_CLANGXX=/usr/lib/sdk/llvm21/bin/clang++",
@@ -252,7 +253,6 @@
         "-DWETYPE_QEMU_X86_64=/app/addons/WeTypeX/bin/qemu-x86_64"
       ],
       "post-install": [
-        "sed -i 's/PACKAGE_UPDATES = True/PACKAGE_UPDATES = False/' ${FLATPAK_DEST}/bin/fcitx5-wetypex-update",
         "install -Dm644 packaging/flatpak/org.fcitx.Fcitx5.Addon.WeTypeX.metainfo.xml ${FLATPAK_DEST}/share/metainfo/org.fcitx.Fcitx5.Addon.WeTypeX.metainfo.xml",
         "sed -i '/^exec /i export TMPDIR=\"${XDG_CACHE_HOME:-$HOME/.cache}\"' ${FLATPAK_DEST}/bin/fcitx5-wetypex-setup",
         "grep -q '^PACKAGE_UPDATES = False$' ${FLATPAK_DEST}/bin/fcitx5-wetypex-update",
