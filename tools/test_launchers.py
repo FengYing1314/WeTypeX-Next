@@ -13,6 +13,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
     import account
     import engine_sandbox
+    import flatpak_sandbox
 
 SANDBOX = r'''#!/usr/bin/env python3
 import json
@@ -108,6 +109,42 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertFalse(self.invoke('account', 'group-info', ok=False)['ok'])
         self.assertFalse((self.account / "last-network.log").exists())
+
+    def test_private_arguments_when_memfd_is_unavailable(self):
+        with patch.object(os, 'memfd_create', create=True, side_effect=PermissionError), \
+             engine_sandbox.private_args(['bwrap', 'engine'], {'PRIVATE': 'fixture-值'}) as (args, fds):
+            self.assertEqual(args, ['bwrap', '--args', str(fds[0]), 'engine'])
+            self.assertEqual(os.read(fds[0], 128), '--setenv\0PRIVATE\0fixture-值\0'.encode())
+            self.assertEqual(os.fstat(fds[0]).st_nlink, 0)
+
+    @unittest.skipUnless(hasattr(os, 'memfd_create'), '需要 Flatpak 使用的匿名描述符')
+    def test_flatpak_private_environment_and_offline_child(self):
+        support, work = self.home / 'support', self.home / 'work'
+        support.mkdir()
+        work.mkdir()
+        command = engine_sandbox.engine('launcher', self.root / 'runtime', support, work, parent=False)
+        command.extend(['/support/wetypex-engine-host', '/input', 'serve'])
+
+        def inspect_launch(executable, args, env):
+            self.assertEqual(executable, '/usr/bin/flatpak-spawn')
+            self.assertIn('--no-network', args)
+            self.assertIn('--sandbox', args)
+            self.assertEqual(args[-3], str(support / 'wetypex-engine-host'))
+            self.assertFalse(any('fixture-' in arg for arg in args))
+            self.assertNotIn('WETYPE_CORE_DEVICE_CODE', env)
+            fd = int(next(x.split('=', 1)[1] for x in args if x.startswith('--env-fd=')))
+            with os.fdopen(fd, 'rb') as stream:
+                block = stream.read().split(b'\0')
+            self.assertIn(b'WETYPE_CORE_DEVICE_CODE=fixture-device', block)
+            self.assertIn(os.fsencode('HOME=' + str(work)), block)
+
+        with engine_sandbox.private_args(command, {'WETYPE_CORE_DEVICE_CODE': 'fixture-device'}) as (args, fds), \
+             patch.object(Path, 'is_file', return_value=True), patch.object(Path, 'is_socket', return_value=True), \
+             patch.object(Path, 'iterdir', return_value=()), patch.object(os, 'chdir'), \
+             patch.object(os, 'execve', side_effect=inspect_launch) as launch:
+            # 模拟子进程只关闭自己的文件描述符，禁止触及测试进程的套接字和目录。
+            flatpak_sandbox.main(['--args', str(os.dup(fds[0])), *args[3:]])
+            launch.assert_called_once()
 
     def test_network_is_opt_in(self):
         for online in (True, False):

@@ -61,8 +61,13 @@ def private_args(command, values):
         parts.extend((b"--setenv", key.encode("ascii"), str(value).encode("utf-8")))
     if any(b"\0" in part for part in parts):
         raise ValueError("原版接口参数包含无效字符")
-    stream = (os.fdopen(os.memfd_create("wetypex-env"), "w+b")
-              if hasattr(os, "memfd_create") else tempfile.TemporaryFile())
+    try:
+        descriptor = os.memfd_create("wetypex-env")
+    except (AttributeError, OSError):
+        # Python 有接口时，旧内核或受限的运行环境仍可能拒绝该调用。
+        stream = tempfile.TemporaryFile()
+    else:
+        stream = os.fdopen(descriptor, "w+b")
     with stream:
         stream.write(b"\0".join(parts) + b"\0")
         stream.seek(0)
