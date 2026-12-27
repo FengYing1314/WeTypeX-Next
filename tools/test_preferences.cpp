@@ -179,6 +179,15 @@ int main(int argc, char **argv) {
   const auto entries = history::visible(state).value();
   check(entries.size() == 20 && entries.front() == "2" &&
             std::count(entries.begin(), entries.end(), "2") == 1, "去重并限制历史条数");
+  const std::string escaped(history::maxBytes - 1, '\x01');
+  for (int i = 0; i < int(history::maxEntries); ++i)
+    history::remember(state, char('a' + i) + escaped);
+  const auto full = history::visible(state).value();
+  check(full.size() == history::maxEntries && full.back() == "a" + escaped,
+        "最大长度的历史在 JSON 转义后仍可完整读回");
   write("{");
   check(!history::visible(state), "偏好损坏时隐藏旧记录");
+  std::filesystem::remove(path());
+  check(!mkfifo(path().c_str(), 0600) && !read() &&
+            update(patch.get()) == Result::Invalid, "非普通文件不阻塞或覆盖");
 }

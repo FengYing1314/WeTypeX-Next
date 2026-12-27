@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 
 MAX_BYTES = 16 * 1024
@@ -26,7 +27,9 @@ def missing(path):
 
 
 def read_file(path):
-    with path.open("rb") as source:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY), "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("偏好路径不是普通文件")
         payload = source.read(MAX_BYTES + 1)
     if len(payload) > MAX_BYTES:
         raise ValueError("偏好文件超过 16 KiB")

@@ -59,6 +59,15 @@ class PreferenceTests(unittest.TestCase):
         with self.assertRaises(OSError):
             local_voice.selected_model()
 
+    def test_non_regular_config_is_offline_without_blocking(self):
+        self.path.parent.mkdir(parents=True)
+        os.mkfifo(self.path)
+        result = subprocess.run([sys.executable, str(SCRIPTS / "preferences.py"), "--online"],
+                                env=self.env, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, b"")
+        self.assertTrue(self.path.is_fifo())
+
     def test_status_does_not_initialize_preferences(self):
         self.config.mkdir(mode=0o555)
         self.addCleanup(self.config.chmod, 0o700)

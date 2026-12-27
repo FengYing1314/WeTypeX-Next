@@ -12,7 +12,9 @@ inline constexpr size_t maxBytes = 16384;
 
 inline std::vector<std::string> entries(const std::filesystem::path &state) {
   std::vector<std::string> result;
-  auto items = readJsonFile(state / "clipboard-history.json");
+  // 每个控制字符写入 JSON 后最长占六字节。允许读回本模块写出的最大记录。
+  constexpr size_t maxEncoded = maxEntries * (6 * maxBytes + 3) + 2;
+  auto items = readJsonFile(state / "clipboard-history.json", maxEncoded);
   if (items && json_object_is_type(items.get(), json_type_array)) {
     for (size_t i = 0; i < json_object_array_length(items.get()) && result.size() < maxEntries; ++i) {
       auto *value = json_object_array_get_idx(items.get(), i);
