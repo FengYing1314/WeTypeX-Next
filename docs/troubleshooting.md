@@ -198,6 +198,8 @@ fcitx5-wetypex-account sync-now
 
 确认设备组的 `func_switch` 包含剪贴板位 `1`。Wayland 优先使用原生 data-control 协议，X11 使用 Qt 剪贴板。超过 16 KiB、含 NUL 或不是有效 UTF-8 的文本、超过 8 MiB 的 PNG 和无法读取的内容会跳过本次交换。同步守护进程使用文件锁保证单实例，请勿手动另行运行。
 
+守护进程每次启动或重新开启同步都会用第一次成功读取的值建立本机基准，不补发单机期间的内容。读取失败时等待下次成功读取。同一设备组的远端版本号跨重启保留。图片转换不需要打开显示器，辅助进程超时或异常退出时保留远端版本供下次重试，确认内容无效时才跳过。
+
 ### 输入框周期性失焦，候选框消失并留下拼音
 
 在 Ubuntu 26.04、Plasma/KWin 6.6.6、wl-clipboard 2.2.1 上曾观察到：剪贴板同步轮询时 `wl-paste` 的临时窗口获得焦点，打断未完成的拼音，普通 Fcitx 拼音和浏览器也受影响。原因是旧版 wl-clipboard 只支持 `wlr-data-control`，部分 KWin 版本只公布 `ext-data-control`；wl-clipboard 从 2.3 开始支持后者。

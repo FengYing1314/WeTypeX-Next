@@ -2,6 +2,8 @@
 #include <QBuffer>
 #include <QMimeData>
 #include <QClipboard>
+#include <QCoreApplication>
+#include <sysexits.h>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
@@ -114,6 +116,32 @@ static int copySelection(int argc, char **argv) {
 }
 #endif
 
+// 只有确认内容无效时返回 EX_DATAERR。其他错误保留远端游标供下次重试。
+static int normalizeImage() {
+  constexpr int limit = 8 * 1024 * 1024;
+  QFile input;
+  if (!input.open(stdin, QIODevice::ReadOnly))
+    return EX_IOERR;
+  const auto data = input.read(limit + 1);
+  if (input.error() != QFile::NoError)
+    return EX_IOERR;
+  if (data.isEmpty() || data.size() > limit)
+    return EX_DATAERR;
+  const auto image = decodeClipboardImage(data);
+  if (image.isNull())
+    return EX_DATAERR;
+  QBuffer output;
+  if (!output.open(QIODevice::WriteOnly) || !image.save(&output, "PNG"))
+    return EX_IOERR;
+  if (output.data().size() > limit)
+    return EX_DATAERR;
+  QFile stream;
+  if (!stream.open(stdout, QIODevice::WriteOnly) ||
+      stream.write(output.data()) != output.data().size() || !stream.flush())
+    return EX_IOERR;
+  return 0;
+}
+
 int main(int argc, char **argv) {
   qunsetenv("WAYLAND_SOCKET");
   // Query only the registry, before Qt can initialize a clipboard or surface.
@@ -129,6 +157,10 @@ int main(int argc, char **argv) {
                     !std::strcmp(argv[1], "--wayland-copy")))
     return int(ClipboardResult::Unavailable);
 #endif
+  if (argc == 2 && !std::strcmp(argv[1], "--normalize-image")) {
+    QCoreApplication app(argc, argv);
+    return normalizeImage();
+  }
   QGuiApplication app(argc, argv);
   const QStringList arguments = app.arguments();
   if (arguments.contains("--read-text")) {
@@ -173,29 +205,10 @@ int main(int argc, char **argv) {
   QFile input;
   if (!input.open(stdin, QIODevice::ReadOnly))
     return 2;
-  QByteArray bytes =
-      input.read(arguments.contains("--image")             ? 8388609
-                 : arguments.contains("--normalize-image") ? 8388609
-                                                           : 65537);
-  if (bytes.isEmpty() ||
-      bytes.size() > (arguments.contains("--image") ||
-                              arguments.contains("--normalize-image")
-                          ? 8388608
-                          : 65536))
+  const int limit = arguments.contains("--image") ? 8388608 : 65536;
+  const QByteArray bytes = input.read(limit + 1);
+  if (bytes.isEmpty() || bytes.size() > limit)
     return 2;
-  if (arguments.contains("--normalize-image")) {
-    const QImage image = decodeClipboardImage(bytes);
-    QBuffer output;
-    output.open(QIODevice::WriteOnly);
-    if (image.isNull() || !image.save(&output, "PNG") ||
-        output.data().size() > 8388608)
-      return 2;
-    QFile stream;
-    if (!stream.open(stdout, QIODevice::WriteOnly) ||
-        stream.write(output.data()) != output.data().size())
-      return 2;
-    return 0;
-  }
   if (arguments.contains("--image")) {
     const QImage image = decodeClipboardImage(bytes);
     if (image.isNull())

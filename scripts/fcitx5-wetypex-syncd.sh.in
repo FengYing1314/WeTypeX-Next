@@ -24,28 +24,23 @@ data_home = pathlib.Path(os.environ.get("XDG_DATA_HOME", pathlib.Path.home() / "
 state_dir = pathlib.Path(os.environ.get("WETYPE_STATE_DIR", data_home / "fcitx5-wetypex/state"))
 account_tool = os.environ.get("WETYPE_ACCOUNT_TOOL", "@CMAKE_INSTALL_FULL_BINDIR@/fcitx5-wetypex-account")
 clipboard_helper = os.environ.get("WETYPE_CLIPBOARD_HELPER", "@CMAKE_INSTALL_FULL_BINDIR@/fcitx5-wetypex-clipboard-set")
-state_dir.mkdir(parents=True, exist_ok=True)
-state_dir.chmod(0o700)
-lock = open(state_dir / "syncd.lock", "a+")
-(state_dir / "syncd.lock").chmod(0o600)
-try:
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
-    raise SystemExit(0)
-
 sys.path.insert(0, "@CMAKE_INSTALL_FULL_DATADIR@/fcitx5-wetypex")
 from group_sync import request_group_sync
+from clipboard_sync import ClipboardCursor
+import preferences
+
 
 def atomic_json(path, value):
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False) + "\n")
+    temporary.write_text(json.dumps(value, ensure_ascii=False) + "\n", encoding="utf-8")
     temporary.chmod(0o600)
     temporary.replace(path)
 
 def call(*arguments):
+    if preferences.offline():
+        return {"ok": False}
     try:
-        result = subprocess.run([account_tool, *arguments], capture_output=True,
-                                text=True, timeout=35)
+        result = subprocess.run([account_tool, *arguments], capture_output=True, timeout=35)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return {"ok": False}
     if not result.stdout:
@@ -53,24 +48,10 @@ def call(*arguments):
     try:
         value = json.loads(result.stdout)
         return value if isinstance(value, dict) and result.returncode == 0 else {"ok": False}
-    except json.JSONDecodeError:
+    except (UnicodeError, json.JSONDecodeError):
         return {"ok": False}
 
 runtime_path = state_dir / "sync-runtime.json"
-try:
-    runtime = json.loads(runtime_path.read_text())
-except (OSError, json.JSONDecodeError):
-    runtime = {}
-if not isinstance(runtime, dict):
-    runtime = {}
-last_group_id = int(runtime.get("group_id", 0))
-last_remote_version = int(runtime.get("remote_version", 0))
-last_local_kind = str(runtime.get("local_kind", ""))
-last_local_digest = str(runtime.get("local_digest", ""))
-last_clipboard_enabled = bool(runtime.get("clipboard_enabled", False))
-baseline_pending = bool(
-    runtime.get("clipboard_baseline_pending", not last_clipboard_enabled))
-once = "--once" in sys.argv
 clipboard_owner = None
 wl_copy = shutil.which("wl-copy") if os.environ.get("WAYLAND_DISPLAY") else None
 wl_paste = shutil.which("wl-paste") if os.environ.get("WAYLAND_DISPLAY") else None
@@ -184,6 +165,8 @@ class _CosRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _cos_request(url, ciphertext=None):
+    if preferences.offline():
+        raise OSError("单机模式已开启")
     if not _is_allowed_cos_url(url):
         raise ValueError("disallowed COS URL")
     opener = urllib.request.build_opener(_CosRedirectHandler)
@@ -251,6 +234,8 @@ def _send_image_cos(group_id, local, environment):
         return None
     if limit_kb > 0 and len(ciphertext) > limit_kb * 1024:
         return None
+    if not clipboard_matches(local, environment):
+        return {"ok": False}
     try:
         with _cos_request(upload_url, ciphertext):
             pass
@@ -317,7 +302,7 @@ def _decode_remote_image(remote_type, remote_binary):
             if _clipboard_md5(raw) != expected_md5.lower():
                 return b"", True
         except (OSError, RuntimeError, ValueError, AttributeError):
-            return b"", True
+            return b"", False
     if not (0 < len(raw) <= _MAX_IMAGE_BYTES):
         return b"", True
     return raw, True
@@ -332,7 +317,7 @@ def clipboard_command(arguments, environment, input=None):
 
 
 def _text_clipboard_item(data):
-    # 不能用 argv 传递 NUL。跳过本次同步，避免误判为空剪贴板。
+    # 原版接口使用 C 字符串；无效内容不能误判为空剪贴板。
     if not data or len(data) > 16384 or b"\x00" in data:
         return None
     try:
@@ -421,21 +406,11 @@ def _local_clipboard_silently(environment):
     x11 = _x11_environment(environment)
     if x11 is None:
         return None
-    # A native pasteboard holds one logical item. Prefer its image
-    # representation, like the original macOS ClipboardMonitor, then text.
-    image = clipboard_command([clipboard_helper, "--read-image"], x11)
-    if image and image.returncode == 0 and 0 < len(image.stdout) <= _MAX_IMAGE_BYTES:
-        return "image", image.stdout, hashlib.sha256(image.stdout).hexdigest()
-    if image is None or image.returncode not in (0, 1):
+    item = _qt_clipboard(x11)
+    if item is None:
         _x11_environment_cache = None
-        return None
-    text = clipboard_command([clipboard_helper, "--read-text"], x11)
-    if text and text.returncode == 0:
-        return _text_clipboard_item(text.stdout)
-    if text is None or text.returncode != 1:
-        _x11_environment_cache = None
-        return None
-    return "empty", b"", hashlib.sha256(b"").hexdigest()
+    return item
+
 
 def local_clipboard(environment):
     """Return the one native clipboard item, not independent text/image slots."""
@@ -496,6 +471,10 @@ def local_clipboard(environment):
                 return _text_clipboard_item(result.stdout)
         return None
 
+    return _qt_clipboard(environment)
+
+
+def _qt_clipboard(environment):
     # A native pasteboard contains one logical item even if it advertises
     # several representations. Prefer its image representation, like the
     # original macOS ClipboardMonitor, then fall back to UTF-8 text.
@@ -528,13 +507,15 @@ def clipboard_matches(expected, environment):
             current[2] == expected[2])
 
 
-def set_remote_clipboard(kind, content, environment, expected=None):
+def set_remote_clipboard(kind, content, environment, expected):
     global clipboard_owner, _x11_environment_cache
     # Decoding or normalizing a remote image can take time. Do not overwrite a
     # local copy that happened since the baseline was read, or after a read
     # failure. Keep the remote cursor unchanged so the next poll can retry.
-    native = expected is not None and expected[3:] == ("wayland",)
-    if not native and expected is not None and not clipboard_matches(expected, environment):
+    if preferences.offline():
+        return False
+    native = expected[3:] == ("wayland",)
+    if not native and not clipboard_matches(expected, environment):
         return False
     needs_surface = not native and surface_required(environment)
     if needs_surface:
@@ -589,169 +570,134 @@ def set_remote_clipboard(kind, content, environment, expected=None):
     clipboard_owner = owner
     return True
 
-# Older releases had a second clipboard producer in the input-method plugin
-# and a persistent inbox consumer. Neither file represents a current user
-# clipboard event, so replaying them after an upgrade would resurrect stale
-# content. The daemon is now the sole owner of synchronization.
-for obsolete in (state_dir / "clipboard-inbox.json",
-                 state_dir / "clipboard-outbox.json"):
+
+def send_local(cursor, item, environment):
+    kind, payload, _ = item[:3]
+    if kind == "empty":
+        # 原版没有清空消息，记录本地清空，以便再次复制相同内容时能发送。
+        cursor.remember(item)
+        return
+    if kind == "image":
+        sent = _send_image_cos(cursor.group_id, item, environment)
+        if sent is None and clipboard_matches(item, environment):
+            sent = _send_clipboard_file("send-image", cursor.group_id, payload)
+    else:
+        sent = call("send-clipboard", str(cursor.group_id), payload.decode("utf-8"))
+    if sent and sent.get("ok"):
+        cursor.remember(item, int(sent.get("version", 0)))
+
+
+def remote_image(group, environment):
+    """返回图片及能否永久跳过该版本。超时、崩溃或缺少程序都应重试。"""
+    data, skip = _decode_remote_image(int(group["clipboard_type"]), group["clipboard_binary"])
+    if not data:
+        return b"", skip
+    result = clipboard_command([clipboard_helper, "--normalize-image"],
+                               input=data, environment=environment)
+    if result is None or result.returncode != 0:
+        return b"", result is not None and result.returncode == 65
+    if not result.stdout or len(result.stdout) > _MAX_IMAGE_BYTES:
+        return b"", False
+    return result.stdout, False
+
+
+def sync_clipboard(cursor, group, environment):
+    cursor.select_group(group)
+    if not cursor.enabled:
+        return
+    local = local_clipboard(environment)
+    changed = cursor.observe(local)
+    if changed is None:
+        return
+    if changed:
+        send_local(cursor, local, environment)
+        return
+    version = cursor.remote(group)
+    if version is None:
+        return
+    kind = "text"
+    if int(group.get("clipboard_type", 0)) in (5, 6, 100) and group.get("clipboard_binary"):
+        kind = "image"
+        data, skip = remote_image(group, environment)
+    else:
+        data = str(group.get("clipboard", "")).encode("utf-8")
+        skip = _text_clipboard_item(data) is None
+    if skip:
+        cursor.remote_version = version
+    elif data and set_remote_clipboard(kind, data, environment, local):
+        cursor.received(kind, data, version)
+
+
+def poll(cursor, environment, previous):
+    group = call("group-info", str(cursor.remote_version))
+    if not group.get("ok"):
+        return dict(previous, group_error=True)
+    # 不把剪贴板内容、图片密钥和临时地址写入设备列表。
+    atomic_json(state_dir / "sync-state.json",
+                {k: v for k, v in group.items() if k not in ("clipboard", "clipboard_binary")})
+    if preferences.offline():
+        cursor.baseline_pending = True
+        return cursor.snapshot()
     try:
-        obsolete.unlink()
-    except FileNotFoundError:
-        pass
+        request_group_sync(state_dir, group, timeout=.5)
+        requested, error = True, ""
+    except (OSError, ValueError) as exc:
+        requested, error = False, str(exc)
+    sync_clipboard(cursor, group, environment)
+    return dict(cursor.snapshot(), core_sync_requested=requested, core_sync_error=error)
 
-while True:
-    helper_environment = os.environ.copy()
-    helper_environment.pop("WAYLAND_SOCKET", None)
-    helper_environment["QT_IM_MODULE"] = "none"
-    # wl-paste may create a visible temporary toplevel on compositors without
-    # data-control support (notably GNOME/Mutter). Do not touch the system
-    # clipboard unless the paired device group currently has clipboard sync on.
-    group = call("group-info", str(last_remote_version))
-    if group.get("ok"):
-        # Readers of the persisted snapshot only need the group state.
-        # Clipboard payloads can contain an image key and a signed COS URL.
-        atomic_json(state_dir / "sync-state.json",
-                    {key: value for key, value in group.items()
-                     if key not in ("clipboard", "clipboard_binary")})
-        core_sync_requested = False
-        core_sync_error = ''
-        try:
-            request_group_sync(state_dir, group, timeout=.5)
-            core_sync_requested = True
-        except (OSError, ValueError) as error:
-            # Retry on the next successful poll: the core may be starting,
-            # restarting, or still loading user data. Acknowledgement only
-            # means the snapshot was forwarded, not that transfer finished.
-            core_sync_error = str(error)
-        group_id = int(group.get("group_id", 0))
-        functions = int(group.get("func_switch", 0))
-        clipboard_enabled = bool(group_id and functions & 1)
-        same_group = group_id == last_group_id
-        was_clipboard_enabled = last_clipboard_enabled and same_group
 
-        # Clipboard version counters are scoped to a device group. On first
-        # start, re-pairing, or disabled sync, establish a local baseline and
-        # never upload clipboard data that predates that state transition.
-        if group_id != last_group_id:
-            last_group_id = group_id
-            last_remote_version = 0
-            baseline_pending = True
-        if not clipboard_enabled:
-            baseline_pending = True
-        elif not was_clipboard_enabled:
-            baseline_pending = True
-
-        local = None
-        if clipboard_enabled:
-            # Only a fresh read after the network request may authorize a
-            # receive. A previous empty selection can become new local data
-            # while fetching; a failed current read must not overwrite it.
-            local = local_clipboard(helper_environment)
-            local_kind = local[0] if local else ""
-            local_digest = local[2] if local else ""
-            if baseline_pending and local is not None:
-                # Starting or re-enabling sync establishes a baseline. Do not
-                # upload the clipboard contents that already existed then.
-                last_local_kind = local[0]
-                last_local_digest = local[2]
-                baseline_pending = False
-
-        if clipboard_enabled and local is not None and not baseline_pending:
-            version = int(group.get("clipboard_version", 0))
-            remote = str(group.get("clipboard", ""))
-            remote_type = int(group.get("clipboard_type", 0))
-            remote_binary = str(group.get("clipboard_binary", ""))
-            from_uin = int(group.get("clipboard_from_uin", 0))
-            self_uin = int(group.get("self_uin", 0))
-            expire_at = int(group.get("clipboard_expire_at", 0))
-            if 0 < expire_at < 100000000000:
-                expire_at *= 1000
-            expired = bool(expire_at and expire_at <= int(time.time() * 1000))
-
-            local_changed = bool(
-                local is not None and not baseline_pending and
-                (not last_local_digest or local_kind != last_local_kind or
-                 local_digest != last_local_digest))
-            if local_changed:
-                if local_kind == "empty":
-                    # Empty clipboard is local state, but the service has no
-                    # empty-message type. Remember it so copying the same value
-                    # again is still observed as a new event.
-                    last_local_kind = local_kind
-                    last_local_digest = local_digest
-                    sent = {}
-                elif local_kind == "image":
-                    sent = _send_image_cos(group_id, local, helper_environment)
-                    if sent is None:
-                        sent = {}
-                        if clipboard_matches(local, helper_environment):
-                            sent = _send_clipboard_file("send-image", group_id, local[1])
-                else:
-                    sent = call("send-clipboard", str(group_id),
-                                local[1].decode("utf-8"))
-                if sent.get("ok"):
-                    # SendClipboardMsgRsp.version is the same monotonic cursor
-                    # advanced by the native clients after a local upload.
-                    last_remote_version = max(
-                        last_remote_version, int(sent.get("version", 0)))
-                    last_local_kind = local_kind
-                    last_local_digest = local_digest
-            elif version > last_remote_version and expired:
-                last_remote_version = version
-            elif (version > last_remote_version and from_uin and self_uin and
-                  from_uin == self_uin):
-                # A response can race the upload acknowledgement. Advance the
-                # cursor, but never paste our own clipboard back over the user.
-                last_remote_version = version
-            elif (version > last_remote_version and
-                  remote_type in (5, 6, 100) and remote_binary):
-                image, permanent_skip = _decode_remote_image(
-                    remote_type, remote_binary)
-                if image:
-                    normalized = clipboard_command(
-                        [clipboard_helper, "--normalize-image"], input=image,
-                        environment=helper_environment)
-                    if normalized is None:
-                        image = b""
-                    elif (normalized.returncode != 0 or not normalized.stdout or
-                          len(normalized.stdout) > _MAX_IMAGE_BYTES):
-                        image = b""
-                        last_remote_version = version
-                    else:
-                        image = normalized.stdout
-                elif permanent_skip:
-                    last_remote_version = version
-                if image and set_remote_clipboard("image", image,
-                                                  helper_environment, local):
-                    last_local_kind = "image"
-                    last_local_digest = hashlib.sha256(image).hexdigest()
-                    last_remote_version = version
-            elif version > last_remote_version and remote:
-                encoded = remote.encode("utf-8")
-                if (_text_clipboard_item(encoded) is not None and
-                        set_remote_clipboard("text", encoded,
-                                             helper_environment, local)):
-                    last_local_kind = "text"
-                    last_local_digest = hashlib.sha256(encoded).hexdigest()
-                    last_remote_version = version
-            elif version > last_remote_version:
-                # Do not retry malformed or unsupported messages forever.
-                last_remote_version = version
-        runtime = {"group_id": last_group_id,
-                   "core_sync_requested": core_sync_requested,
-                   "core_sync_error": core_sync_error,
-                   "remote_version": last_remote_version,
-                   "local_kind": last_local_kind,
-                   "local_digest": last_local_digest,
-                   "clipboard_enabled": clipboard_enabled,
-                   "clipboard_baseline_pending": baseline_pending}
-        atomic_json(runtime_path, runtime)
-        last_clipboard_enabled = clipboard_enabled
-    elif not runtime.get("group_error"):
-        # 请求失败时保留上次成功的设备和剪贴板游标，下次成功时一起清除提醒。
-        runtime["group_error"] = True
-        atomic_json(runtime_path, runtime)
+def run(once):
+    try:
+        runtime = json.loads(runtime_path.read_bytes())
+        if not isinstance(runtime, dict):
+            runtime = {}
+    except (OSError, ValueError):
+        runtime = {}
+    # 常驻进程一律重新采样。连续的 --once 调用只有偏好未变时才沿用本机基准。
+    stamp = None
     if once:
-        break
-    time.sleep(3 if group.get("ok") else 10)
+        try:
+            stamp = preferences.config_path().stat().st_ctime_ns
+        except FileNotFoundError:
+            stamp = 0
+        except OSError:
+            pass
+    cursor = ClipboardCursor.restore(runtime, stamp is not None and
+                                    runtime.get("once_config_stamp") == stamp)
+    environment = os.environ.copy()
+    environment.pop("WAYLAND_SOCKET", None)
+    environment["QT_IM_MODULE"] = "none"
+    while True:
+        if preferences.offline():
+            cursor.baseline_pending = True
+            atomic_json(runtime_path, cursor.snapshot())
+            return
+        current = poll(cursor, environment, runtime)
+        if stamp is not None:
+            current["once_config_stamp"] = stamp
+        if current != runtime:
+            atomic_json(runtime_path, current)
+        runtime = current
+        if once:
+            return
+        time.sleep(10 if runtime.get("group_error") else 3)
+
+
+def main():
+    os.umask(0o077)
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state_dir.chmod(0o700)
+    with (state_dir / "syncd.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        # 旧版额外生产者留下的文件不代表当前复制事件，永不重放。
+        for name in ("clipboard-inbox.json", "clipboard-outbox.json"):
+            (state_dir / name).unlink(missing_ok=True)
+        run("--once" in sys.argv)
+
+
+if __name__ == "__main__":
+    main()

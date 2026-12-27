@@ -321,7 +321,7 @@ install(FILES data/fcitx5-wetypex-settings.desktop DESTINATION ${CMAKE_INSTALL_D
 install(DIRECTORY data/icons/hicolor/ DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor)
 install(PROGRAMS scripts/setup_runtime.py tools/prepare_macos_runtime.py DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5-wetypex)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/runtime-lease.sh DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5-wetypex)
-install(FILES scripts/preferences.py scripts/wechat_emoticons.py scripts/runtime_catalog.py scripts/runtime_manager.py scripts/group_sync.py data/runtime-profiles.json DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5-wetypex)
+install(FILES scripts/preferences.py scripts/wechat_emoticons.py scripts/runtime_catalog.py scripts/runtime_manager.py scripts/group_sync.py scripts/clipboard_sync.py data/runtime-profiles.json DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5-wetypex)
 if(WETYPE_ENABLE_VOICE)
   install(FILES scripts/voice_stream.py DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5-wetypex)
 endif()
@@ -387,6 +387,9 @@ endif()
 option(BUILD_TESTING "Build WeTypeX tests" OFF)
 if(BUILD_TESTING)
   enable_testing()
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME normalize-image COMMAND ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_normalize_image.py" $<TARGET_FILE:fcitx5-wetypex-clipboard-set>)
   add_executable(test-preferences tools/test_preferences.cpp)
   target_link_libraries(test-preferences PRIVATE PkgConfig::JSONC Fcitx5::Config Fcitx5::Utils
     ${WETYPE_QT_PACKAGE}::Widgets ${WETYPE_QT_PACKAGE}::Network ${WETYPE_QT_PACKAGE}::DBus ${WETYPE_QT_PACKAGE}::Svg)
