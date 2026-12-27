@@ -214,6 +214,17 @@ def point(path, target, legacy_backup=None):
             temporary.unlink()
 
 
+def same_data_format(first, second):
+    return bool(first.get('data_compatibility') and
+                first['data_compatibility'] == second.get('data_compatibility'))
+
+
+def mount_points():
+    # is_mount() 无法识别同一文件系统上的绑定挂载。
+    return {Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), line.split()[4]))
+            for line in Path('/proc/self/mountinfo').read_text().splitlines()}
+
+
 class RuntimeManager:
     def __init__(self, data, target, validator, assets_installer, voice_installer, ui_required=()):
         self.data, self.target = Path(data).absolute(), Path(target).absolute()
@@ -481,9 +492,7 @@ class RuntimeManager:
             if self.keep_archives or not complete or pending.get('generation') == generation:
                 archives.update(self.archive_hashes(profile))
 
-        # is_mount() alone cannot detect bind mounts on the same filesystem.
-        mounts = {Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), line.split()[4]))
-                  for line in Path('/proc/self/mountinfo').read_text().splitlines()}
+        mounts = mount_points()
 
         def size(path):
             total = 0
@@ -795,6 +804,10 @@ class RuntimeManager:
                 self.cache_archive(archive)
             previous = self.installed_profile()
             if previous:
+                if (not same_data_format(previous, profile) and
+                        tuple(map(int, profile['version'].split('.'))) <
+                        tuple(map(int, previous['version'].split('.')))):
+                    raise ValueError('旧版核心无法直接读取当前数据，请用 --rollback 恢复升级前的快照')
                 if not self.dictionaries_ready(self.target):
                     self.archive(previous['dictionaries_archive'], download)
                 if not self.auxiliary_ready(self.target, previous):
@@ -856,7 +869,8 @@ class RuntimeManager:
         destination.mkdir(mode=0o700)
         for name, source in self.roots.items():
             copy_private(source, destination / name)
-        atomic_json(destination / 'snapshot.json', dict(schema=1, owner=self.owner))
+        atomic_json(destination / 'snapshot.json', dict(schema=1, owner=self.owner,
+                    roots=sorted(path.name for path in destination.iterdir())))
         sync_tree(destination)
 
     def recover(self):
@@ -1081,8 +1095,7 @@ class RuntimeManager:
         self.snapshot(self.store / snapshot_name)
         snapshot = self.store / snapshot_name
         next_profile = self.catalog['profiles'].get(read_json(target / 'runtime.json').get('version'), {})
-        same_data = bool(old_profile.get('data_compatibility') and
-                         old_profile['data_compatibility'] == next_profile.get('data_compatibility'))
+        same_data = same_data_format(old_profile, next_profile)
         if not rollback and old:
             before, after = {}, {}
             previous_runtime = self.store / old
@@ -1119,17 +1132,27 @@ class RuntimeManager:
                     warnings.append(warning)
                 continue
             assets.append((relative, current))
+        exchanged = []
         transaction = dict(id=uuid.uuid4().hex, old=old, new=desired,
                            snapshot=snapshot_name, data_exchanges=[])
         atomic_json(self.journal, transaction)
         if rollback and not same_data:
             previous_snapshot = history.get('snapshot')
-            if not previous_snapshot:
+            if not isinstance(previous_snapshot, str) or not re.fullmatch('data-[0-9a-f]{32}', previous_snapshot):
                 raise ValueError('rollback data snapshot is unavailable')
-            generation_name(previous_snapshot)
+            restore = self.store / previous_snapshot
+            marker = restore / 'snapshot.json'
+            metadata = read_json(marker) if not restore.is_symlink() and not marker.is_symlink() else {}
+            if metadata.get('schema') != 1 or metadata.get('owner') != self.owner:
+                raise ValueError('rollback data snapshot is missing or belongs to another installation')
+            present = sorted(child.name for child in restore.iterdir() if child != marker)
+            if (metadata.get('roots', present) != present or
+                    any(name not in self.roots or (restore / name).is_symlink() or
+                        not (restore / name).is_dir() for name in present)):
+                raise ValueError('rollback data snapshot is incomplete')
             for name, path in self.roots.items():
                 candidate = path.with_name('.' + path.name + '-restore-' + uuid.uuid4().hex)
-                saved = self.store / previous_snapshot / name
+                saved = restore / name
                 if saved.exists():
                     copy_private(saved, candidate)
                 else:
@@ -1149,6 +1172,7 @@ class RuntimeManager:
                 transaction['data_exchanges'].append(dict(active=str(path), temporary=str(candidate),
                                                          candidate_inode=candidate.stat().st_ino))
                 atomic_json(self.journal, transaction)
+                exchanged.append((candidate, path.stat()))
                 exchange(path, candidate)
         for relative, current in assets:
             source = self.target / 'assets' / relative
@@ -1168,4 +1192,12 @@ class RuntimeManager:
         if self.pending.exists():
             self.pending.unlink()
         sync_directory(self.root)
+        # 新快照已落盘且事务已提交。只清理本次实际换出的目录，保留中断恢复现场。
+        for directory, original in exchanged:
+            try:
+                if (os.path.samestat(original, directory.lstat()) and
+                        not any(m == directory or directory in m.parents for m in mount_points())):
+                    shutil.rmtree(directory)
+            except OSError as error:
+                warnings.append('无法清理本次回退的临时目录：' + str(error))
         return dict(changed=True, warnings=warnings, **self.status())

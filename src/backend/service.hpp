@@ -994,5 +994,15 @@ static void service_loop() {
   }
   for (auto &[client, s] : sessions)
     ((void (*)(uint64_t))syms.at("_wxime_destroy_session"))(s->engine);
+  // 切换词典和销毁会话都会排队执行后台任务。原版没有等待队列排空的
+  // 接口，在退出前等一段无活动的间隔，持续的网络日志也不能阻塞退出。
+  shuttingDown = true;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  std::unique_lock<std::mutex> lock(userDataMutex);
+  while (engineActivity.wait_for(lock, std::chrono::milliseconds(75)) !=
+             std::cv_status::timeout &&
+         std::chrono::steady_clock::now() < deadline) {
+  }
+  lock.unlock();
   ((void (*)())syms.at("_wxime_finalize"))();
 }

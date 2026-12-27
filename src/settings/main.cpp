@@ -43,6 +43,7 @@
 #include <QStackedWidget>
 #include <QTimer>
 #include <QUrl>
+#include <QVersionNumber>
 #include <algorithm>
 #include <functional>
 #include <fcntl.h>
@@ -1395,7 +1396,7 @@ int main(int argc, char **argv) {
            toggle(wetype::settingBool(settings.value("symbol_auto_pair"), true),
                   true, "symbol_auto_pair")),
        row("网址/邮箱输入框用数字选词",
-           "关闭后，地址栏、网址或邮箱输入框中的 0–9 一律按字面输入",
+           "仅对应用标记的网址和邮箱框生效。关闭后，数字按原文输入",
            toggle(wetype::settingBool(
                       settings.value("address_digit_candidates"), true),
                   true, "address_digit_candidates")),
@@ -2290,8 +2291,8 @@ int main(int argc, char **argv) {
   const auto runtimeRoot = QStandardPaths::writableLocation(
       QStandardPaths::GenericDataLocation) + "/fcitx5-wetypex";
   const auto runtimePath = qEnvironmentVariable("WETYPE_RUNTIME_DIR", runtimeRoot + "/runtime");
-  const auto supportedRuntime = readJsonObject(QStringLiteral(WETYPE_RUNTIME_PROFILES))
-                                    .value("default").toString();
+  const auto defaultRuntime = readJsonObject(QStringLiteral(WETYPE_RUNTIME_PROFILES))
+                                  .value("default").toString();
   auto *runtimeVersion = new QLabel;
   runtimeVersion->setWordWrap(true);
   runtimeVersion->setObjectName("rowSubtitle");
@@ -2316,7 +2317,11 @@ int main(int argc, char **argv) {
         : QDateTime::currentSecsSinceEpoch() - operation.value("started_at").toDouble() < 30;
     const bool busy = runtimeProcess->state() != QProcess::NotRunning ||
         (operation.value("busy").toBool() && operationAlive);
-    runtimeUpdate->setEnabled(!busy);
+    const bool newer = !defaultRuntime.isEmpty() &&
+        QVersionNumber::fromString(current) > QVersionNumber::fromString(defaultRuntime);
+    runtimeUpdate->setEnabled(!busy && !newer);
+    runtimeUpdate->setToolTip(newer ? QStringLiteral("当前核心高于默认版本。如需返回旧版，请使用回退功能。")
+                                    : QString());
     runtimeCleanup->setEnabled(!busy);
     runtimeRollback->setEnabled(!busy &&
         (pending.isEmpty() || !pending.value("error").toString().isEmpty()) &&
@@ -2324,8 +2329,8 @@ int main(int argc, char **argv) {
     QString detail = "原版核心：" + (current.isEmpty()
         ? (QFile::exists(runtimePath + "/image.macho") ? QStringLiteral("已安装旧版，更新后显示版本")
                                                        : QStringLiteral("尚未安装")) : current);
-    if (!supportedRuntime.isEmpty())
-      detail += " · 支持版本：" + supportedRuntime;
+    if (!defaultRuntime.isEmpty())
+      detail += " · 默认版本：" + defaultRuntime;
     if (busy)
       detail += operation.value("operation").toString() == "cleanup"
           ? QStringLiteral("\n正在清理旧版本，可继续输入…")

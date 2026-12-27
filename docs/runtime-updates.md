@@ -29,7 +29,7 @@
 fcitx5-wetypex-setup --query-upstream
 ```
 
-该命令只读取官方安装信息。官网版本高于兼容清单默认版本时，说明维护者尚未完成验证，已安装的适配层不会使用它。
+该命令只读取官方安装信息。官网版本可能高于适配层的默认版本。可手动选择的版本以本机兼容清单为准。
 
 ## 首次下载
 
@@ -82,7 +82,9 @@ fcitx5-wetypex-setup --update --download --accept-upstream-license
 fcitx5-wetypex-setup --update --version <版本> --download --accept-upstream-license
 ```
 
-`<版本>` 必须是兼容清单 `profiles` 中的键。
+`<版本>` 必须是兼容清单 `profiles` 中的键。当前默认仍为 3.0.3.697，3.0.4.702 和 3.0.5.709（测试版）可按需指定。安装较新的核心后，自动更新不会把它降回默认版。
+
+从 3.0.3.697 升到这两个版本后，旧版无法直接读取转换后的常用语。如需返回升级前的版本，请用 `--rollback` 恢复快照。**升级后新增的常用语和学习记录不会带回旧版**，详见[回退](#回退)。
 
 ### 首次升级需要重启一次 Fcitx5
 
@@ -191,7 +193,8 @@ fcitx5-wetypex-setup --cleanup
 | --- | --- | --- |
 | `--status` | 查看运行时状态 | JSON：`current` 当前核心版本，`default` 兼容清单默认版本，`update_available`，`pending` 待应用更新，`history` 当前与上一版本代 |
 | `--check` | 实际启动原版核心并检查文件 | 退出状态 0；`core_ready: true`，`missing_runtime` 与 `missing_ui` 为空 |
-| `--check --transport` | 额外执行真实的本地 TLS 传输 | 同上，并含 `transport_checked: true` |
+| `--check --transport` | 另在断网沙箱中验证常用语增删、设备组请求和本地 TLS 传输 | 同上，并含 `transport_checked: true`。设备组请求只验证调用，不能证明已完成跨设备同步 |
+| `--verify-upgrade-from <旧版> --version <目标版>` | 用缓存的原版和合成常用语验证迁移，省略目标版时使用默认档案 | `ok: true`，`rollback_source` 为 `snapshot`（升级前快照）或 `upgraded_data`（沿用转换后的数据） |
 | `--query-upstream` | 读取官网稳定版信息 | JSON，含官网 `version` |
 | `--download --accept-upstream-license` | 首次准备默认档案 | JSON 状态，`current` 为默认版本 |
 | `--cache-archive FILE` | 导入官方 ZIP | `{"cached": true}` |

@@ -155,8 +155,11 @@ def stream_digest(stream, algorithm):
 def digest(path):
     with path.open('rb') as stream:return stream_digest(stream,'sha256')
 
-def probe_core(command, work, user_snapshot=None, report=None, seed_common_phrase=False, timeout=25):
+def probe_core(command, work, user_snapshot=None, report=None, seed_common_phrase=False,
+               timeout=25, transport_probe=False):
     """Exercise the same original-engine protocol used by the input method."""
+    if transport_probe and (user_snapshot is not None or seed_common_phrase or '--unshare-net' not in command):
+        raise ValueError('service probes require an empty, network-isolated sandbox')
     if user_snapshot:
         for name, relative in (('user','user'),('user_dict','userDict'),
                                ('persistent_data','persistent_data')):
@@ -174,6 +177,9 @@ def probe_core(command, work, user_snapshot=None, report=None, seed_common_phras
         marker.unlink(missing_ok=True)
     command=list(command)
     command[-1]='serve'
+    if transport_probe:
+        # 仅在断网的临时目录中启用原版网络接口，不传入用户身份或设备组。
+        command[-3:-3]=['--setenv','WETYPE_NETWORK_LIVE','1']
     with tempfile.TemporaryFile() as errors:
         process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                  stderr=errors,env={})
@@ -220,6 +226,21 @@ def probe_core(command, work, user_snapshot=None, report=None, seed_common_phras
             if report is not None:
                 report.update(hotword_count=len(words),hotword_sha256=hashlib.sha256(
                     json.dumps(canonical,ensure_ascii=False).encode()).hexdigest())
+            if transport_probe:
+                request('hotword_set',key='compat',words='常用语自检')
+                entry=next((row for row in request('hotword_list')['hotwords']
+                            if row.get('key')=='compat' and row.get('words')=='常用语自检'),None)
+                if not entry or not entry.get('id'):
+                    raise RuntimeError('original core did not save the test phrase')
+                request('hotword_set',id=entry['id'],key='',words='')
+                if any(row.get('id')==entry['id'] for row in request('hotword_list')['hotwords']):
+                    raise RuntimeError('original core did not remove the test phrase')
+                # 只确认原版接受了调用，不能据此推断跨设备同步完成。
+                group=dict(group_id=1,func_switch=2,hotword_version=1)
+                reply=request('group_sync',**group)
+                if not reply.get('requested') or any(reply.get(k)!=v for k,v in group.items()):
+                    raise RuntimeError('original core rejected the group sync request')
+                request('group_sync',group_id=0,func_switch=0,hotword_version=0)
             request('open')
             for key in 'nihao':
                 response=request('key',key=key)
@@ -230,6 +251,21 @@ def probe_core(command, work, user_snapshot=None, report=None, seed_common_phras
             if selected.get('commits')!=[expected] or selected.get('preedit'):
                 raise RuntimeError('original candidate selection did not commit')
             request('reset')
+            if transport_probe:
+                def choose(row, word):
+                    return request('select',index=row['candidates'].index(word),revision=row['revision'])
+                for key in 'nihaoshijie':
+                    response=request('key',key=key)
+                partial=choose(response,'你好')
+                if partial.get('commits') or partial.get('preedit')!='你好shijie':
+                    raise RuntimeError('partial selection did not preserve the remaining spelling')
+                restored=request('backspace')
+                if restored.get('commits') or restored.get('preedit')!='nihaoshijie':
+                    raise RuntimeError('backspace did not undo the partial selection')
+                complete=choose(choose(restored,'你好'),'世界')
+                if complete.get('commits')!=['你好世界'] or complete.get('preedit'):
+                    raise RuntimeError('partial selection did not commit the complete phrase once')
+                request('reset')
             if user_snapshot is None:
                 def select_text(text,**configuration):
                     request('close')
@@ -314,7 +350,7 @@ def validate_runtime(target,user_snapshot=None,report=None,converted_snapshot=No
                  '--setenv', 'WETYPE_ENGINE_PROVIDER', os.environ.get('WETYPE_ENGINE_PROVIDER', 'auto'),
                  '/support/wetypex-engine-host','/input','validate']
         try:
-            result=probe_core(command,work,user_snapshot,report,seed_common_phrase,timeout)
+            result=probe_core(command,work,user_snapshot,report,seed_common_phrase,timeout,transport_probe)
         except subprocess.TimeoutExpired:
             return False,'engine validation timed out'
         if result.returncode:
@@ -376,9 +412,11 @@ def validate_runtime(target,user_snapshot=None,report=None,converted_snapshot=No
     return True,''
 
 
-def verify_upgrade(manager, previous_version, download):
+def verify_upgrade(manager, previous_version, download, version=None):
     """Verify real persisted data in both directions in an independent sandbox."""
-    from runtime_manager import RuntimeManager
+    from runtime_manager import RuntimeManager, same_data_format
+    candidate_version=manager.profile(version)['version']
+    shared=same_data_format(manager.profile(previous_version),manager.profile(candidate_version))
     with tempfile.TemporaryDirectory(prefix='wetypex-upgrade-check-') as directory:
         root=pathlib.Path(directory)
         temporary=RuntimeManager(root/'data',root/'data/fcitx5-wetypex/runtime',
@@ -389,7 +427,7 @@ def verify_upgrade(manager, previous_version, download):
         temporary.cache_reference=manager.cache / ('.retained-' + hashlib.sha256(
             (str(temporary.root) + '\n' + str(temporary.target)).encode()).hexdigest() + '.json')
         previous=temporary.stage(previous_version,download=download)['pending']['generation']
-        candidate=temporary.stage(manager.catalog['default'],download=download)['pending']['generation']
+        candidate=temporary.stage(candidate_version,download=download)['pending']['generation']
         before,after,reverse={},{},{}
         saved,converted=root/'saved',root/'converted'
         saved.mkdir();converted.mkdir()
@@ -400,12 +438,14 @@ def verify_upgrade(manager, previous_version, download):
         ready,error=validate_runtime(temporary.store/candidate,saved,after,converted)
         if not ready or before.get('hotword_sha256')!=after.get('hotword_sha256'):
             raise ValueError(error or 'persisted common phrases changed during upgrade')
-        ready,error=validate_runtime(temporary.store/previous,converted,reverse)
+        # 与实际回退一致。跨格式时旧版只能读取升级前保存的快照。
+        ready,error=validate_runtime(temporary.store/previous,converted if shared else saved,reverse)
         if not ready or before.get('hotword_sha256')!=reverse.get('hotword_sha256'):
-            raise ValueError(error or 'previous runtime cannot read upgraded user data')
-        return dict(ok=True,previous=previous_version,current=manager.catalog['default'],
+            raise ValueError(error or 'previous runtime cannot restore common phrases on rollback')
+        return dict(ok=True,previous=previous_version,current=candidate_version,
                     architecture=manager.arch,hotword_count=before['hotword_count'],
-                    previous_can_read_upgraded_data=True)
+                    previous_can_read_upgraded_data=shared,
+                    rollback_source='upgraded_data' if shared else 'snapshot')
 
 UI_REQUIRED=['icons/input.svg','icons/icon_windows_close_btn.svg',
                      'icons/voice.svg','icons/phrases.svg','icons/appearance.svg',
@@ -535,7 +575,7 @@ def main():
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return 0
     if args.verify_upgrade_from:
-        print(json.dumps(verify_upgrade(manager,args.verify_upgrade_from,args.download),ensure_ascii=False,indent=2))
+        print(json.dumps(verify_upgrade(manager,args.verify_upgrade_from,args.download,args.version),ensure_ascii=False,indent=2))
         return 0
     if args.status:
         print(json.dumps(manager.status(),ensure_ascii=False,indent=2))

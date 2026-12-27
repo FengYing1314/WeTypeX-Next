@@ -39,6 +39,7 @@ jobs:
       - name: 检查 flake 并构建 Nix 包
         run: |
           nix flake check --no-write-lock-file --print-build-logs
+      - uses: ./.github/actions/voice-sample
       - name: 验证 Nix 包的真实核心、传输与语音
         shell: bash
         run: |
@@ -54,7 +55,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends espeak-ng
           # Use an independent root-owned fixture; the original process still
           # runs inside the package sandbox and receives no Actions credentials.
-          sudo env PATH="$PATH" WETYPEX_PREFIX="$prefix" \
+          sudo env PATH="$PATH" WETYPEX_PREFIX="$prefix" WETYPE_KEEP_ARCHIVES=1 \
+            WETYPEX_SAMPLE="$RUNNER_TEMP/wetypex-speech.wav" \
             XDG_DATA_HOME="$RUNNER_TEMP/wetypex-data" \
             XDG_CACHE_HOME="$RUNNER_TEMP/wetypex-cache" \
             XDG_CONFIG_HOME="$RUNNER_TEMP/wetypex-config" bash -euc '
@@ -67,12 +69,12 @@ jobs:
               "$WETYPEX_PREFIX/bin/fcitx5-wetypex-voice" transcribe "$XDG_CACHE_HOME/speech.wav" --realtime > "$XDG_CACHE_HOME/voice.json"
               python3 -c '\''import json,os; v=json.load(open(os.environ["XDG_CACHE_HOME"]+"/voice.json")); assert v["ok"] and v["text"].strip()'\''
               "$WETYPEX_PREFIX/bin/fcitx5-wetypex-voice" shutdown
+              python3 tools/check_runtime_profiles.py "$WETYPEX_PREFIX" --accept-upstream-license \
+                --cache "$XDG_CACHE_HOME/fcitx5-wetypex/archives"
               "$WETYPEX_PREFIX/bin/fcitx5-wetypex-voice" model install --accept-upstream-license
               mkdir -p "$XDG_CONFIG_HOME/fcitx5"
               python3 -c '\''import json,os; from pathlib import Path; p=Path(os.environ["XDG_CONFIG_HOME"])/"fcitx5/wetypex.json"; p.write_text(json.dumps({"voice_provider":"local","standalone":True,"voice_smart_polish":True,"voice_copy_to_clipboard":False}))'\''
-              # Reuse the pinned natural-speech fixture from the Flatpak check.
-              python3 -c '\''import hashlib,urllib.request; from pathlib import Path; data=urllib.request.urlopen("https://raw.githubusercontent.com/ggml-org/whisper.cpp/b0a11594aec50892a02cd8d129eee2dfe93a8bb8/samples/jfk.wav",timeout=90).read(); assert hashlib.sha256(data).hexdigest()=="59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e"; Path(__import__("os").environ["XDG_CACHE_HOME"]+"/local-speech.wav").write_bytes(data)'\''
-              "$WETYPEX_PREFIX/bin/fcitx5-wetypex-voice" transcribe "$XDG_CACHE_HOME/local-speech.wav" --realtime --traditional > "$XDG_CACHE_HOME/local-voice.json"
+              "$WETYPEX_PREFIX/bin/fcitx5-wetypex-voice" transcribe "$WETYPEX_SAMPLE" --realtime --traditional > "$XDG_CACHE_HOME/local-voice.json"
               python3 -c '\''import json,os; v=json.load(open(os.environ["XDG_CACHE_HOME"]+"/local-voice.json")); assert v["ok"] and v["text"].strip() and v["provider"]=="local"'\''
               "$WETYPEX_PREFIX/bin/fcitx5-wetypex-voice" shutdown
             '
@@ -166,10 +168,12 @@ jobs:
           test "$(dpkg-deb -f dist/debian/*.deb Version)" = "$version-$revision"
           cd dist/debian
           sha256sum fcitx5-wetypex_*.deb > SHA256SUMS
+      - uses: ./.github/actions/voice-sample
       - name: 在旧基线上运行真实原版核心与 TLS 通道
         run: |
           docker run --rm --network host --cap-add SYS_ADMIN --cap-add NET_ADMIN \
             --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            -v "$RUNNER_TEMP/wetypex-speech.wav:/tmp/speech.wav:ro" \
             -v "$PWD/dist:/out:ro" wetypex-build-jammy bash -euc '
               apt-get -o Acquire::Retries=3 update -qq
               apt-get -o Acquire::Retries=3 install -y --no-install-recommends bubblewrap util-linux python3 python3-fonttools python3-pil fontconfig espeak-ng ffmpeg opencc
@@ -181,7 +185,6 @@ jobs:
               fcitx5-wetypex-voice model install --accept-upstream-license
               mkdir -p /root/.config/fcitx5
               python3 -c '\''import json; from pathlib import Path; Path("/root/.config/fcitx5/wetypex.json").write_text(json.dumps({"voice_provider":"local","standalone":True,"voice_copy_to_clipboard":False}))'\''
-              python3 -c '\''import hashlib,urllib.request; from pathlib import Path; data=urllib.request.urlopen("https://raw.githubusercontent.com/ggml-org/whisper.cpp/b0a11594aec50892a02cd8d129eee2dfe93a8bb8/samples/jfk.wav",timeout=90).read(); assert hashlib.sha256(data).hexdigest()=="59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e"; Path("/tmp/speech.wav").write_bytes(data)'\''
               WETYPE_LOCAL_VOICE_CPU=scalar fcitx5-wetypex-voice transcribe /tmp/speech.wav --realtime > /tmp/local-voice.json
               python3 -c '\''import json; v=json.load(open("/tmp/local-voice.json")); assert v["ok"] and v["text"].strip() and v["provider"]=="local"'\''
               fcitx5-wetypex-voice shutdown
@@ -261,11 +264,13 @@ jobs:
           test "$(dpkg-deb -f dist/ubuntu20/*.deb Version)" = "$version-$revision"
           cd dist/ubuntu20
           sha256sum *.deb > SHA256SUMS
+      - uses: ./.github/actions/voice-sample
       - name: 在 Focal 与稳定框架 SDK 中运行真实核心
         run: |
           # These disposable hosted-runner containers reuse the runner's DNS.
           docker run --rm --network host --cap-add SYS_ADMIN --cap-add NET_ADMIN \
             --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            -v "$RUNNER_TEMP/wetypex-speech.wav:/tmp/speech.wav:ro" \
             -v "$PWD/dist:/out:ro" wetypex-build-focal bash -euc '
               apt-get -o Acquire::Retries=3 update -qq
               apt-get -o Acquire::Retries=3 install -y --no-install-recommends bubblewrap util-linux python3 python3-fonttools python3-pil fontconfig espeak-ng ffmpeg opencc
@@ -277,7 +282,6 @@ jobs:
               fcitx5-wetypex-voice model install --accept-upstream-license
               mkdir -p /root/.config/fcitx5
               python3 -c '\''import json; from pathlib import Path; Path("/root/.config/fcitx5/wetypex.json").write_text(json.dumps({"voice_provider":"local","standalone":True,"voice_copy_to_clipboard":False}))'\''
-              python3 -c '\''import hashlib,urllib.request; from pathlib import Path; data=urllib.request.urlopen("https://raw.githubusercontent.com/ggml-org/whisper.cpp/b0a11594aec50892a02cd8d129eee2dfe93a8bb8/samples/jfk.wav",timeout=90).read(); assert hashlib.sha256(data).hexdigest()=="59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e"; Path("/tmp/speech.wav").write_bytes(data)'\''
               WETYPE_LOCAL_VOICE_CPU=scalar fcitx5-wetypex-voice transcribe /tmp/speech.wav --realtime > /tmp/local-voice.json
               python3 -c '\''import json; v=json.load(open("/tmp/local-voice.json")); assert v["ok"] and v["text"].strip() and v["provider"]=="local"'\''
               fcitx5-wetypex-voice shutdown

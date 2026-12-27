@@ -1,0 +1,13 @@
+name: 准备本地语音测试样本
+description: 下载并校验与 Flatpak 测试相同的固定语音样本
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        sample="$RUNNER_TEMP/wetypex-speech.wav"
+        curl -fsSL --proto '=https' --retry 4 --connect-timeout 10 --max-time 90 \
+          https://raw.githubusercontent.com/ggml-org/whisper.cpp/b0a11594aec50892a02cd8d129eee2dfe93a8bb8/samples/jfk.wav \
+          -o "$sample"
+        printf '%s  %s\n' 59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e "$sample" | sha256sum -c

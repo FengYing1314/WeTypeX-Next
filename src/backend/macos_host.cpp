@@ -1277,6 +1277,9 @@ extern "C" int shim_pthread_attr_setstacksize(void *value, size_t size) {
   pthread_mutex_unlock(&registry_lock);
   return result;
 }
+static int shim_pthread_main_np() {
+  return syscall(SYS_gettid) == getpid();
+}
 extern "C" int shim_pthread_create(pthread_t *thread, void *value,
                                    void *(*start)(void *), void *argument) {
   pthread_mutex_lock(&registry_lock);
@@ -2396,6 +2399,40 @@ static void shim_dispatch_once(long *token, void *context,
   pthread_cond_broadcast(&once_condition);
   pthread_mutex_unlock(&once_lock);
 }
+// 3.0.4 起的云候选回调只需要一条串行队列。核心可能持锁投递，
+// 回调本身也可能继续投递，因此不能在调用者线程或队列锁内执行。
+struct DispatchJob {
+  void *context;
+  void (*work)(void *);
+};
+static std::mutex dispatchMutex;
+static std::condition_variable dispatchReady;
+static std::deque<DispatchJob> dispatchJobs;
+static void *dispatch_worker(void *) {
+  for (;;) {
+    std::unique_lock<std::mutex> lock(dispatchMutex);
+    dispatchReady.wait(lock, [] { return !dispatchJobs.empty(); });
+    auto job = dispatchJobs.front();
+    dispatchJobs.pop_front();
+    lock.unlock();
+    job.work(job.context);
+  }
+}
+static void shim_dispatch_async_f(void *, void *context, void (*work)(void *)) {
+  std::lock_guard<std::mutex> lock(dispatchMutex);
+  static bool started = false;
+  if (!started) {
+    pthread_t thread;
+    if (pthread_create(&thread, nullptr, dispatch_worker, nullptr) != 0) {
+      fputs("Unable to start the dispatch worker\n", stderr);
+      _exit(86);
+    }
+    pthread_detach(thread);
+    started = true;
+  }
+  dispatchJobs.push_back({context, work});
+  dispatchReady.notify_one();
+}
 static void *shim_dispatch_semaphore_create(long value) {
   auto *semaphore = new DispatchSemaphore;
   if (sem_init(&semaphore->value, 0, std::max(0L, value))) {
@@ -3126,6 +3163,25 @@ static void shim_uuid_unparse(const unsigned char *value, char *output) {
            value[7], value[8], value[9], value[10], value[11], value[12],
            value[13], value[14], value[15]);
 }
+// Darwin 与 Linux 的 _SC_* 编号不同，不能把原版参数直接传给 libc。
+static long shim_sysconf(int name) {
+  switch (name) {
+  case 3: return sysconf(_SC_CLK_TCK);
+  case 5: return sysconf(_SC_OPEN_MAX);
+  case 29: return sysconf(_SC_PAGESIZE);
+  case 56: return sysconf(_SC_IOV_MAX);
+  case 57: return sysconf(_SC_NPROCESSORS_CONF);
+  case 58: return sysconf(_SC_NPROCESSORS_ONLN);
+  case 70: return sysconf(_SC_GETGR_R_SIZE_MAX);
+  case 71: return sysconf(_SC_GETPW_R_SIZE_MAX);
+  case 72: return sysconf(_SC_HOST_NAME_MAX);
+  case 91: return sysconf(_SC_THREAD_SAFE_FUNCTIONS);
+  case 200: return sysconf(_SC_PHYS_PAGES);
+  default:
+    errno = EINVAL;
+    return -1;
+  }
+}
 static double shim_exp10(double exponent) { return std::pow(10.0, exponent); }
 #include "darwin_arm64.hpp"
 static void *resolve(const std::string &name) {
@@ -3229,8 +3285,10 @@ static void *resolve(const std::string &name) {
        (void *)shim_pthread_attr_setdetachstate},
       {"_pthread_attr_setstacksize", (void *)shim_pthread_attr_setstacksize},
       {"_pthread_create", (void *)shim_pthread_create},
+      {"_pthread_main_np", (void *)shim_pthread_main_np},
       {"_pthread_once", (void *)shim_pthread_once},
       {"_dispatch_once_f", (void *)shim_dispatch_once},
+      {"_dispatch_async_f", (void *)shim_dispatch_async_f},
       {"_read", (void *)shim_read},
       {"_recvfrom", (void *)shim_recvfrom},
       {"_recvmsg", (void *)shim_recvmsg},
@@ -3269,6 +3327,8 @@ static void *resolve(const std::string &name) {
       {"_open", (void *)shim_open},
       {"_opendir$INODE64", (void *)opendir},
       {"_readdir$INODE64", (void *)shim_readdir},
+      {"_readdir_r$INODE64", (void *)shim_readdir_r},
+      {"_sysconf", (void *)shim_sysconf},
       {"_fcntl", (void *)shim_fcntl},
       {"_pthread_rwlock_init", (void *)shim_rw_init},
       {"_pthread_rwlock_rdlock", (void *)shim_rw_rdlock},
@@ -3336,7 +3396,11 @@ static void *resolve(const std::string &name) {
 static void exception_callback(const char *s, unsigned len) {
   fprintf(stderr, "ENGINE_EXCEPTION %.*s\n", (int)len, s);
 }
+static std::atomic<bool> shuttingDown{false};
+static std::condition_variable engineActivity;
 static void engine_log(int level, const char *s) {
+  if (shuttingDown.load(std::memory_order_relaxed))
+    engineActivity.notify_one();
   if (s && strstr(s, "User hot word loaded")) {
     {
       std::lock_guard<std::mutex> lock(userDataMutex);
@@ -3468,7 +3532,8 @@ struct LlmSearchParam {
 static_assert(sizeof(LlmSearchParam) == 64);
 static void run_llm_service(const char *question) {
   const char *app = "LINUX";
-  using Search = uint32_t (*)(decltype(&llm_service_callback), LlmSearchParam);
+  // 原版先传按值参数，再传回调。x86-64 的大结构体走栈，ARM64 则占用 x0。
+  using Search = uint32_t (*)(LlmSearchParam, decltype(&llm_service_callback));
   auto search = (Search)syms.at("_wxime_cloud_llm_search_without_session");
   auto invoke = [&](const char *text,
                     const std::vector<unsigned char> &cookie) {
@@ -3485,7 +3550,7 @@ static void run_llm_service(const char *question) {
                              uint32_t(strlen(app)),
                              false,
                              {}};
-    return search(llm_service_callback, parameter);
+    return search(parameter, llm_service_callback);
   };
   uint32_t request = invoke(question, {});
   fprintf(stdout, "LLM_REQUEST id=%u\n", request);

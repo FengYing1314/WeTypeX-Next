@@ -121,9 +121,11 @@ def render(files, metadata, archive):
     profile['components']['engine'] = engine_id
     if new in catalog['profiles']:
         # Promotion of an already validated beta still uses the stable archive.
-        known = catalog['components'][catalog['profiles'][new]['components']['engine']]
+        validated = catalog['profiles'][new]
+        known = catalog['components'][validated['components']['engine']]
         if known['sha256'] != component['sha256']:
             raise ValueError('same-version upstream replacement requires manual review')
+        profile['data_compatibility'] = validated['data_compatibility']
     catalog['profiles'][new] = profile
     catalog['default'] = new
     result[CATALOG] = json.dumps(catalog, ensure_ascii=False, indent=2) + '\n'

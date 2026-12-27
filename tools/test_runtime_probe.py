@@ -104,6 +104,17 @@ class RuntimeProbeTests(unittest.TestCase):
         self.assertEqual(self.probe().returncode, 29)
         self.assert_snapshot_preserved()
 
+    def test_service_probe_never_uses_network_or_user_data(self):
+        for options, snapshot, seed in (([], None, False),
+                                        (['--unshare-net'], self.snapshot, False),
+                                        (['--unshare-net'], None, True)):
+            with self.subTest(options=options, snapshot=snapshot, seed=seed):
+                with self.assertRaisesRegex(ValueError, 'network-isolated'):
+                    setup_runtime.probe_core(options + ['host', '/input', 'validate'],
+                                             self.work, snapshot, seed_common_phrase=seed,
+                                             transport_probe=True)
+        self.assertFalse(any(self.work.iterdir()))
+
 
 if __name__ == '__main__':
     unittest.main()
