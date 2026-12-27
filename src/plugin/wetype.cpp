@@ -426,6 +426,7 @@ struct State : InputContextProperty {
   bool selectionPending = false;
   std::vector<DeferredKey> deferredKeys;
   VMenu vMenu = VMenu::None;
+  uint64_t hotwordsRetry = 0, hotwordsDeadline = 0;
   uint64_t vMenuGeneration = 0;
   std::string vMenuTitle;
   std::vector<std::pair<std::string, std::string>> vMenuEntries;
@@ -2323,6 +2324,7 @@ class WeType : public InputMethodEngineV2 {
   }
   static void clearVMenu(State *s) {
     s->vMenu = VMenu::None;
+    s->hotwordsRetry = s->hotwordsDeadline = 0;
     ++s->vMenuGeneration;
     s->vMenuEntries.clear();
     s->vMenuTitle.clear();
@@ -2338,6 +2340,7 @@ class WeType : public InputMethodEngineV2 {
                    std::vector<std::pair<std::string, std::string>> entries) {
     auto *s = state(ic);
     s->vMenu = kind;
+    s->hotwordsRetry = s->hotwordsDeadline = 0;
     ++s->vMenuGeneration;
     s->vMenuTitle = std::move(title);
     s->vMenuEntries = std::move(entries);
@@ -2470,7 +2473,8 @@ class WeType : public InputMethodEngineV2 {
       nativeVMenu(ic, VMenu::Clipboard, "剪贴板（退格返回）",
                   std::move(entries));
     } else if (value == "hotwords") {
-      nativeVMenu(ic, VMenu::Hotwords, "常用语（退格返回）", {});
+      nativeVMenu(ic, VMenu::Hotwords, "正在加载常用语…", {});
+      s->hotwordsDeadline = now(CLOCK_MONOTONIC) + 15000000;
       send(ic, "hotword_list");
     } else if (value == "symbols")
       symbolVMenu(ic);
@@ -3493,6 +3497,8 @@ class WeType : public InputMethodEngineV2 {
       s->inputSeq = s->seq;
     wire::put(json.get(), "epoch", int64_t(s->epoch));
     wire::put(json.get(), "op", std::string(op));
+    if (!strcmp(op, "hotword_list"))
+      wire::put(json.get(), "nonblocking", true);
     wire::put(json.get(), "candidate_updates", true);
     if (canExpandCandidates(ic, s))
       wire::put(json.get(), "extended_candidates", true);
@@ -3577,8 +3583,16 @@ class WeType : public InputMethodEngineV2 {
       return;
     if (s->vMenu != VMenu::None) {
       auto *words = wire::get(j.get(), "hotwords");
-      if (s->vMenu == VMenu::Hotwords && seq == s->seq && words &&
-          json_object_is_type(words, json_type_array)) {
+      if (s->vMenu == VMenu::Hotwords && seq == s->seq && !pushed) {
+        if (wire::number(j.get(), "loading") &&
+            now(CLOCK_MONOTONIC) < s->hotwordsDeadline) {
+          s->hotwordsRetry = now(CLOCK_MONOTONIC) + 250000;
+          return;
+        }
+        if (!words || !json_object_is_type(words, json_type_array)) {
+          nativeVMenu(ic, VMenu::Hotwords, "常用语暂不可用（退格返回）", {});
+          return;
+        }
         std::vector<std::pair<std::string, std::string>> entries;
         for (size_t i = 0; i < json_object_array_length(words); ++i) {
           auto text = wire::str(json_object_array_get_idx(words, i), "words");
@@ -4060,6 +4074,12 @@ public:
           for (auto &[id, ref] : contexts_)
             if (auto *ic = ref.get()) {
               auto *s = ic->propertyFor(&factory_);
+              if (s->hotwordsRetry && time >= s->hotwordsRetry) {
+                s->hotwordsRetry = 0;
+                if (s->active && ic->hasFocus() && s->vMenu == VMenu::Hotwords &&
+                    !ic->capabilityFlags().test(CapabilityFlag::Password))
+                  send(ic, "hotword_list");
+              }
               if (s->initialPanelDeadline) {
                 if (!s->active || !ic->hasFocus() ||
                     ic->capabilityFlags().test(CapabilityFlag::Password)) {

@@ -4,8 +4,10 @@
 #include "../common/qt_helpers.hpp"
 #include "original_windows.hpp"
 #include "preferences.hpp"
+#include "phrase_panel.hpp"
 #if WETYPE_ENABLE_VOICE
 #include "voice_models.hpp"
+#include "microphones.hpp"
 #endif
 #include <fcitxqtkeysequencewidget.h>
 #include "local_dictionary_editor.hpp"
@@ -20,7 +22,6 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontComboBox>
@@ -30,13 +31,8 @@
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QLocalSocket>
 #include <QMessageBox>
-#include <QMovie>
-#include <QPlainTextEdit>
 #include <QProcess>
-#include <QProcessEnvironment>
-#include <QProgressBar>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
@@ -51,8 +47,6 @@
 #include <QVersionNumber>
 #include <algorithm>
 #include <functional>
-#include <fcntl.h>
-#include <unistd.h>
 #include <tuple>
 
 using namespace original_ui;
@@ -151,152 +145,7 @@ static void editPunctuationMappings(QWidget *owner) {
   });
   dialog.exec();
 }
-static QJsonObject engineControl(const QJsonObject &request,
-                                 QString *error = nullptr) {
-  QLocalSocket socket;
-  const auto stateDirectory = wetype::stateDirectory();
-  const int directory = open(QFile::encodeName(stateDirectory).constData(),
-                             O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  socket.connectToServer(directory >= 0
-      ? QStringLiteral("/proc/self/fd/%1/control.sock").arg(directory)
-      : stateDirectory + QStringLiteral("/control.sock"));
-  const bool connected = socket.waitForConnected(1500);
-  if (directory >= 0)
-    close(directory);
-  if (!connected) {
-    // The official settings app can edit common phrases even before its input
-    // service is active. Use the same engine protocol in a short-lived process
-    // when the resident Fcitx addon has no control socket yet.
-    QProcess backend;
-    backend.setProgram(qEnvironmentVariable("WETYPE_BACKEND_LAUNCHER",
-                                            QStringLiteral(WETYPE_BACKEND)));
-    backend.start();
-    if (!backend.waitForStarted(3000)) {
-      if (error)
-        *error = "输入核心无法启动";
-      return {};
-    }
-    QElapsedTimer deadline;
-    deadline.start();
-    QByteArray pending;
-    bool ready = false;
-    while (deadline.elapsed() < 180000 &&
-           backend.state() != QProcess::NotRunning) {
-      if (!backend.waitForReadyRead(
-              qMin(1000, 180000 - int(deadline.elapsed()))))
-        continue;
-      pending += backend.readAllStandardOutput();
-      qsizetype newline = -1;
-      while ((newline = pending.indexOf('\n')) >= 0) {
-        const auto line = pending.left(newline);
-        pending.remove(0, newline + 1);
-        if (QJsonDocument::fromJson(line).object().value("event") == "ready") {
-          ready = true;
-          break;
-        }
-      }
-      if (ready)
-        break;
-    }
-    if (!ready) {
-      backend.kill();
-      backend.waitForFinished();
-      if (error)
-        *error = "输入核心初始化失败";
-      return {};
-    }
-    backend.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
-    backend.waitForBytesWritten(3000);
-    QJsonObject object;
-    deadline.restart();
-    while (deadline.elapsed() < 10000 &&
-           backend.state() != QProcess::NotRunning) {
-      if (!backend.waitForReadyRead(qMin(500, 10000 - int(deadline.elapsed()))))
-        continue;
-      pending += backend.readAllStandardOutput();
-      const auto newline = pending.indexOf('\n');
-      if (newline < 0)
-        continue;
-      object = QJsonDocument::fromJson(pending.left(newline)).object();
-      break;
-    }
-    backend.write("{\"op\":\"quit\",\"session\":1,\"seq\":0}\n");
-    backend.waitForFinished(3000);
-    if (backend.state() != QProcess::NotRunning) {
-      backend.kill();
-      backend.waitForFinished();
-    }
-    if (object.isEmpty() && error)
-      *error = "输入核心没有响应";
-    else if (object.contains("error") && error)
-      *error = object.value("error").toString();
-    return object;
-  }
-  const auto object = wetype::localRequest(socket, request, 3000);
-  if (object.contains("error") && error)
-    *error = object.value("error").toString();
-  return object;
-}
-
-static QJsonObject hotwordRequest(const QString &operation,
-                                  const QJsonObject &fields = {},
-                                  QString *error = nullptr) {
-  QJsonObject request = fields;
-  request["session"] = 1;
-  request["seq"] = QDateTime::currentMSecsSinceEpoch();
-  request["epoch"] = 1;
-  request["op"] = operation;
-  return engineControl(request, error);
-}
-
-static bool editHotword(QWidget *owner, const QJsonObject &existing = {}) {
-  QDialog dialog(owner, Qt::Dialog | Qt::FramelessWindowHint);
-  dialog.setModal(true);
-  dialog.setObjectName("windowSurface");
-  dialog.setFixedSize(430, 285);
-  auto *layout = new QVBoxLayout(&dialog);
-  layout->setContentsMargins(22, 16, 22, 20);
-  auto *title = new QLabel(existing.isEmpty() ? "添加常用语" : "编辑常用语");
-  title->setObjectName("pageHeading");
-  title->setAlignment(Qt::AlignCenter);
-  layout->addWidget(title);
-  layout->addWidget(new QLabel("常用语内容"));
-  auto *words = new QPlainTextEdit(existing.value("words").toString());
-  words->setFixedHeight(92);
-  layout->addWidget(words);
-  layout->addWidget(new QLabel("输入码（汉字、拼音或首字母）"));
-  auto *key = new QLineEdit(existing.value("key").toString());
-  layout->addWidget(key);
-  auto *buttons = new QHBoxLayout;
-  buttons->addStretch();
-  auto *cancel = new QPushButton("取消"), *save = greenButton("保存");
-  buttons->addWidget(cancel);
-  buttons->addWidget(save);
-  layout->addLayout(buttons);
-  QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
-  QObject::connect(save, &QPushButton::clicked, [&] {
-    const auto text = words->toPlainText().trimmed();
-    const auto shortcut = key->text().trimmed();
-    if (text.isEmpty() || shortcut.isEmpty()) {
-      QMessageBox::warning(&dialog, "常用语", "内容和输入码不能为空");
-      (text.isEmpty() ? static_cast<QWidget *>(words) : key)->setFocus();
-      return;
-    }
-    QString error;
-    QJsonObject fields{{"id", existing.value("id").toString(QString::number(
-                                  QDateTime::currentMSecsSinceEpoch()))},
-                       {"key", shortcut},
-                       {"words", text}};
-    hotwordRequest("hotword_set", fields, &error);
-    if (!error.isEmpty()) {
-      QMessageBox::warning(&dialog, "常用语", error);
-      return;
-    }
-    dialog.accept();
-  });
-  return dialog.exec() == QDialog::Accepted;
 #if WETYPE_ENABLE_THEME
-}
 static QMap<QString, QString> readAppearance() {
   QMap<QString, QString> result;
   QFile file(configDir() + "/conf/classicui.conf");
@@ -316,8 +165,8 @@ static QMap<QString, QString> readAppearance() {
     result[line.left(equals).trimmed()] = value;
   }
   return result;
-#endif
 }
+#endif
 static QFrame *rowsCard(const QList<QWidget *> &rows) {
   auto *frame = card();
   auto *layout = new QVBoxLayout(frame);
@@ -1217,81 +1066,7 @@ int main(int argc, char **argv) {
        voiceShortcutRow("按住说话", "按住可语音输入，松手结束",
                         "voice_hold_shortcut", "voice_hold_key",
                         "Control+Super_L")}));
-  auto *microphone = new QComboBox;
-  microphone->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-  microphone->setMinimumContentsLength(12);
-  microphone->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-  microphone->addItem("自动检测");
-  QProcess pipewire;
-  pipewire.start(QStringLiteral("pw-dump"), QStringList{});
-  if (pipewire.waitForFinished(2000)) {
-    const auto nodes =
-        QJsonDocument::fromJson(pipewire.readAllStandardOutput()).array();
-    for (const auto &value : nodes) {
-      const auto object = value.toObject();
-      const auto info = object.value("info").toObject();
-      const auto props = info.value("props").toObject();
-      if (props.value("media.class").toString() != "Audio/Source")
-        continue;
-      const auto target = props.value("node.name").toString();
-      const auto name = props.value("node.description").toString(target);
-      if (!target.isEmpty())
-        microphone->addItem(name, target);
-    }
-  }
-  if (microphone->count() == 1) {
-    // PulseAudio 13 (Ubuntu 20.04) has no JSON output. Keep the text keys
-    // stable across desktop languages when querying older audio servers.
-    QProcess pulse;
-    auto environment = QProcessEnvironment::systemEnvironment();
-    environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
-    pulse.setProcessEnvironment(environment);
-    pulse.start(QStringLiteral("pactl"), {QStringLiteral("list"),
-                                        QStringLiteral("sources")});
-    if (pulse.waitForFinished(2000) && pulse.exitCode() == 0) {
-      QString target, description;
-      bool monitor = false;
-      auto addSource = [&] {
-        if (!target.isEmpty() && !monitor)
-          microphone->addItem(description.isEmpty() ? target : description,
-                              target);
-      };
-      const auto lines = QString::fromUtf8(pulse.readAllStandardOutput())
-                             .split(QLatin1Char('\n'));
-      for (const auto &line : lines) {
-        const auto field = line.trimmed();
-        if (line.startsWith(QStringLiteral("Source #"))) {
-          addSource();
-          target.clear();
-          description.clear();
-          monitor = false;
-        } else if (field.startsWith(QStringLiteral("Name: "))) {
-          target = field.mid(6);
-        } else if (field.startsWith(QStringLiteral("Description: "))) {
-          description = field.mid(13);
-        } else if (field.startsWith(QStringLiteral("Monitor of Sink: "))) {
-          monitor = field.mid(17) != QStringLiteral("n/a");
-        }
-      }
-      addSource();
-    }
-  }
-  const auto savedMicrophone = settings.value("voice_microphone").toString();
-  if (!savedMicrophone.isEmpty() && savedMicrophone != QStringLiteral("自动检测")) {
-    int index = microphone->findData(savedMicrophone);
-    if (index < 0) {
-      microphone->addItem(savedMicrophone + QStringLiteral("（当前不可用）"),
-                          savedMicrophone);
-      index = microphone->count() - 1;
-    }
-    microphone->setCurrentIndex(index);
-  }
-  microphone->setToolTip(microphone->currentText());
-  QObject::connect(microphone, &QComboBox::currentTextChanged,
-                   microphone, &QWidget::setToolTip);
-  bindChoice(microphone, "voice_microphone", [microphone](int index) {
-    return index > 0 ? microphone->itemData(index).toString() : QStringLiteral("自动检测");
-  });
+  auto *microphone = new Microphones(settings.value("voice_microphone").toString());
   auto *punctuationMode = new QComboBox;
   punctuationMode->addItem("智能标点");
   punctuationMode->addItem("添加完整标点");
@@ -1380,123 +1155,8 @@ int main(int argc, char **argv) {
   tabRow->addStretch();
   phrases.body->addLayout(tabRow);
   auto *phraseStack = new QStackedWidget;
-  auto *common = new QWidget;
-  auto *commonLayout = new QVBoxLayout(common);
-  commonLayout->setContentsMargins(0, 0, 0, 0);
-  commonLayout->setSpacing(16);
-  auto *demo = card();
-  auto *demoLayout = new QVBoxLayout(demo);
-  demoLayout->setContentsMargins(12, 12, 12, 12);
-  auto *demoBox = new QLabel;
-  if (!imageAsset("hotword_guide.gif").isEmpty()) {
-    auto *movie = new QMovie(imageAsset("hotword_guide.gif"), {}, demoBox);
-    movie->setScaledSize({436, 98});
-    demoBox->setMovie(movie);
-    movie->start();
-  } else
-    demoBox->setText("原版常用语引导资源未安装");
-  demoBox->setFixedHeight(98);
-  demoBox->setStyleSheet("background:#d8f7e5;border-radius:6px;color:#202124;");
-  demoLayout->addWidget(demoBox);
-  demoLayout->addWidget(new QLabel(
-      "添加文字到「常用语」后，输入前 3 个字或其拼音首字母即可使用"));
-  commonLayout->addWidget(demo);
-  auto *phraseList = new QListWidget;
-  phraseList->setFrameShape(QFrame::NoFrame);
-  phraseList->setAlternatingRowColors(false);
-  phraseList->setStyleSheet(
-      "QListWidget{background:white;border-radius:10px;padding:4px;}"
-      "QListWidget::item{min-height:42px;border-bottom:1px solid #eeeeee;}"
-      "QListWidget::item:selected{background:#dff8ef;color:#202124;} ");
-  auto *addPhrase = greenButton("添加");
-  auto *editPhrase = new QPushButton("编辑"),
-       *deletePhrase = new QPushButton("删除");
-  auto *phraseButtons = new QHBoxLayout;
-  auto *search = new QLineEdit;
-  search->setPlaceholderText("搜索常用语或输入码");
-  search->setAccessibleName(search->placeholderText());
-  search->setClearButtonEnabled(true);
-  search->setStyleSheet(
-      "QLineEdit{background:white;border:1px solid #dedede;border-radius:6px;padding:5px 8px;}"
-      "QLineEdit:focus{border-color:#23c891;}");
-  phraseButtons->addWidget(search, 1);
-  phraseButtons->addWidget(deletePhrase);
-  phraseButtons->addWidget(editPhrase);
-  phraseButtons->addWidget(addPhrase);
-  commonLayout->addLayout(phraseButtons);
-  commonLayout->addWidget(phraseList, 1);
-  auto validPhrase = [](QListWidgetItem *item) {
-    return item && !item->isHidden() &&
-           !item->data(Qt::UserRole).toJsonObject().value("id").toString().isEmpty();
-  };
-  auto updatePhraseActions = [=] {
-    const bool canEdit = validPhrase(phraseList->currentItem());
-    editPhrase->setEnabled(canEdit);
-    deletePhrase->setEnabled(canEdit);
-  };
-  auto filterPhrases = [=] {
-    const auto query = search->text().trimmed();
-    for (int i = 0; i < phraseList->count(); ++i) {
-      auto *item = phraseList->item(i);
-      item->setHidden(item->data(Qt::UserRole).isValid() &&
-                      !item->text().contains(query, Qt::CaseInsensitive));
-    }
-    updatePhraseActions();
-  };
-  QObject::connect(search, &QLineEdit::textChanged, phraseList, filterPhrases);
-  QObject::connect(phraseList, &QListWidget::currentItemChanged, phraseList,
-                   updatePhraseActions);
-  auto reloadPhrases = [=] {
-    QString error;
-    const auto result = hotwordRequest("hotword_list", {}, &error);
-    phraseList->clear();
-    for (const auto &value : result.value("hotwords").toArray()) {
-      const auto item = value.toObject();
-      auto *row = new QListWidgetItem(item.value("words").toString() + "    " +
-                                          item.value("key").toString(),
-                                      phraseList);
-      row->setData(Qt::UserRole, item);
-    }
-    if (!error.isEmpty()) {
-      auto *row = new QListWidgetItem(error, phraseList);
-      row->setFlags(Qt::NoItemFlags);
-    }
-    filterPhrases();
-  };
-  QObject::connect(addPhrase, &QPushButton::clicked, [&, reloadPhrases] {
-    if (editHotword(&window))
-      reloadPhrases();
-  });
-  QObject::connect(editPhrase, &QPushButton::clicked, [&, reloadPhrases] {
-    if (auto *current = phraseList->currentItem();
-        validPhrase(current) &&
-        editHotword(&window, current->data(Qt::UserRole).toJsonObject()))
-      reloadPhrases();
-  });
-  QObject::connect(deletePhrase, &QPushButton::clicked, [&, reloadPhrases] {
-    auto *current = phraseList->currentItem();
-    if (!validPhrase(current))
-      return;
-    const auto item = current->data(Qt::UserRole).toJsonObject();
-    QString error;
-    hotwordRequest(
-        "hotword_set",
-        {{"id", item.value("id").toString()}, {"key", ""}, {"words", ""}},
-        &error);
-    if (!error.isEmpty())
-      QMessageBox::warning(&window, "常用语", error);
-    else
-      reloadPhrases();
-  });
-  QObject::connect(
-      phraseList, &QListWidget::itemDoubleClicked,
-      [&, reloadPhrases](QListWidgetItem *item) {
-        if (validPhrase(item) &&
-            editHotword(&window, item->data(Qt::UserRole).toJsonObject()))
-          reloadPhrases();
-      });
-  reloadPhrases();
-  phraseStack->addWidget(common);
+  phraseStack->addWidget(new PhrasePanel(qEnvironmentVariable(
+      "WETYPE_BACKEND_LAUNCHER", QStringLiteral(WETYPE_BACKEND))));
   auto *clipboard = new QWidget;
   auto *clipboardLayout = new QVBoxLayout(clipboard);
   clipboardLayout->setContentsMargins(0, 0, 0, 0);

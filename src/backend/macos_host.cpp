@@ -2,6 +2,7 @@
 // Unknown dependencies abort; they never silently return success.
 #define _GNU_SOURCE 1
 #include "../common/json.hpp"
+#include "hotwords.hpp"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <array>
@@ -280,14 +281,7 @@ static bool select_execution_provider(int argc, char **argv) {
   return false;
 }
 static std::string upstream_app_version = "2.2.3(657)";
-static std::mutex userDataMutex;
-static std::condition_variable userDataLoaded;
-static bool userDataReady = false;
-static bool wait_user_data() {
-  std::unique_lock<std::mutex> lock(userDataMutex);
-  return userDataLoaded.wait_for(lock, std::chrono::seconds(15),
-                                 [] { return userDataReady; });
-}
+static wetype::host::DictionaryReady userDictionary;
 // Some ARM64 C++ translation units are compiled inside an autorelease-pool
 // scope even when they create no Objective-C objects. Keep balanced pool
 // tokens; object allocation and message dispatch retain their explicit traps.
@@ -3401,13 +3395,7 @@ static std::condition_variable engineActivity;
 static void engine_log(int level, const char *s) {
   if (shuttingDown.load(std::memory_order_relaxed))
     engineActivity.notify_one();
-  if (s && strstr(s, "User hot word loaded")) {
-    {
-      std::lock_guard<std::mutex> lock(userDataMutex);
-      userDataReady = true;
-    }
-    userDataLoaded.notify_all();
-  }
+  userDictionary.observe(s);
   if (!service_mode || getenv("WETYPE_HOST_DEBUG"))
     fprintf(stderr, "IME[%d] %s\n", level, s ? s : "(null)");
 }
@@ -4297,7 +4285,7 @@ int main(int argc, char **argv) {
   if (!loaded)
     _exit(88);
   if (mode == "validate") {
-    if (!wait_user_data()) {
+    if (!userDictionary.ready(true)) {
       fputs("original user dictionary loading did not complete\n", stderr);
       _exit(88);
     }
@@ -4325,7 +4313,7 @@ int main(int argc, char **argv) {
     }
   }
   if (mode == "serve") {
-    service_loop();
+    service_loop(userDictionary);
     _exit(0);
   }
   fprintf(stderr, "Unsupported engine-host mode: %s\n", mode.c_str());

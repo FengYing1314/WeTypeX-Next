@@ -38,50 +38,6 @@ static void configure_group_sync(uint64_t groupId, uint64_t functions,
   ((void (*)(GroupSyncInfo))syms.at("_wxime_group_sync_info_changed"))(
       current_group_sync);
 }
-// Verified against +[WXIMEUtil addHotWord:value:] and removeHotWord:.
-// The 80-byte aggregate is passed BY VALUE, including in the enumerator
-// callback.
-struct HotWord {
-  const char *id;
-  uint32_t idlen, pad0;
-  const char *key;
-  uint32_t keylen, pad1;
-  const char *words;
-  uint32_t wordslen, flag;
-  const char *file;
-  uint32_t filelen, pad2;
-  const char *thumb;
-  uint32_t thumblen, kind;
-};
-static_assert(sizeof(HotWord) == 80);
-static bool hotword_collect(void *opaque, HotWord item) {
-  auto *array = static_cast<json_object *>(opaque);
-  if (json_object_array_length(array) >= 10000)
-    return false;
-  auto row = wire::object();
-  for (auto field : {std::tuple{"id", item.id, item.idlen},
-                     std::tuple{"key", item.key, item.keylen},
-                     std::tuple{"words", item.words, item.wordslen}}) {
-    auto [name, data, size] = field;
-    if (size > 65536 || (!data && size))
-      _exit(89);
-    wire::put(row.get(), name, std::string(data ? data : "", size));
-  }
-  wire::put(row.get(), "flag", int64_t(item.flag));
-  wire::put(row.get(), "kind", int64_t(item.kind));
-  json_object_array_add(array, row.release());
-  return true;
-}
-#if defined(__aarch64__)
-// The original enumerator passes the large value first, then its context.
-// On x86-64 that value lives on the stack and context still occupies RDI;
-// ARM64 passes its address in x0 and context in x1.
-static bool darwin_hotword_collect(HotWord item, void *opaque) {
-  return hotword_collect(opaque, item);
-}
-#else
-#define darwin_hotword_collect hotword_collect
-#endif
 struct ServiceCandidate {
   std::string text, engineText;
   std::vector<unsigned char> id;
@@ -563,7 +519,8 @@ static void service_snapshot(ServiceSession &s, json_object *response,
   s.sentUpdate = s.update;
   s.commits.clear();
 }
-static void service_loop() {
+static void service_loop(wetype::host::DictionaryReady &dictionary) {
+  wetype::host::Hotwords hotwords(syms, dictionary);
   // Prime the original engine and QEMU's translation cache while the backend
   // starts. The warm-up session does not enable cloud candidates; real
   // sessions keep their original input, settings and candidate order.
@@ -653,40 +610,7 @@ static void service_loop() {
         wire::put(response.get(), "hotword_version", hotwordVersion);
       }
     } else if (op == "hotword_list" || op == "hotword_set") {
-      // Local words load asynchronously. An early empty list must never be
-      // mistaken for deletion or overwrite a migrated dictionary.
-      if (!wait_user_data()) {
-        wire::put(response.get(), "error", std::string("user dictionary is still loading"));
-        transport.reply(source, wire::dump(response.get()));
-        continue;
-      }
-      if (op == "hotword_set") {
-        auto id = wire::str(request.get(), "id"),
-             key = wire::str(request.get(), "key"),
-             words = wire::str(request.get(), "words");
-        if (id.size() > 256 || key.size() > 256 || words.size() > 16384 ||
-            (id.empty() && words.empty()))
-          wire::put(response.get(), "error", std::string("invalid hotword"));
-        else {
-          HotWord item{};
-          item.id = id.empty() ? nullptr : id.data();
-          item.idlen = id.size();
-          item.key = key.empty() ? nullptr : key.data();
-          item.keylen = key.size();
-          item.words = words.empty() ? nullptr : words.data();
-          item.wordslen = words.size();
-          item.flag = 0; // Do not transplant Android enum values into this ABI.
-          bool ok =
-              ((bool (*)(HotWord))syms.at("_wxime_set_user_hot_word"))(item);
-          if (!ok)
-            wire::put(response.get(), "error",
-                      std::string("original engine rejected hotword"));
-        }
-      }
-      auto *array = json_object_new_array();
-      ((void (*)(decltype(&darwin_hotword_collect), void *))syms.at(
-          "_wxime_get_user_hot_word"))(darwin_hotword_collect, array);
-      json_object_object_add(response.get(), "hotwords", array);
+      hotwords.handle(request.get(), response.get(), source != STDIN_FILENO);
     } else if (op == "close") {
       auto it = sessions.find(client);
       if (it != sessions.end()) {
@@ -998,7 +922,8 @@ static void service_loop() {
   // 接口，在退出前等一段无活动的间隔，持续的网络日志也不能阻塞退出。
   shuttingDown = true;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  std::unique_lock<std::mutex> lock(userDataMutex);
+  std::mutex shutdownMutex;
+  std::unique_lock<std::mutex> lock(shutdownMutex);
   while (engineActivity.wait_for(lock, std::chrono::milliseconds(75)) !=
              std::cv_status::timeout &&
          std::chrono::steady_clock::now() < deadline) {

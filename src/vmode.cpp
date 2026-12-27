@@ -1,4 +1,4 @@
-#include "common/qt_helpers.hpp"
+#include "common/hotword_client.hpp"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDateTime>
@@ -268,19 +268,6 @@ protected:
     applyPlacement();
   }
 };
-static QJsonArray hotwords() {
-  QLocalSocket socket;
-  socket.connectToServer(wetype::stateDirectory() + "/control.sock");
-  if (!socket.waitForConnected(1000))
-    return {};
-  QJsonObject request{{"session", 1},
-                      {"seq", QDateTime::currentMSecsSinceEpoch()},
-                      {"epoch", 1},
-                      {"op", "hotword_list"}};
-  return wetype::localRequest(socket, request, 2000)
-      .value("hotwords")
-      .toArray();
-}
 static QPushButton *menuButton(const QString &title, const QString &icon) {
   auto *button = new QPushButton(title);
   button->setFocusPolicy(Qt::NoFocus);
@@ -410,7 +397,7 @@ int main(int argc, char **argv) {
     for (const auto &[label, text] : items) {
       auto *button = new QPushButton(label);
       button->setFocusPolicy(Qt::NoFocus);
-      QObject::connect(button, &QPushButton::clicked, &window, [&, text] {
+      QObject::connect(button, &QPushButton::clicked, &window, [&window, text = text] {
         window.finish("commit", text);
       });
       layout->addWidget(button);
@@ -443,12 +430,17 @@ int main(int argc, char **argv) {
     showList("剪贴板", items);
   });
   QObject::connect(phrases, &QPushButton::clicked, &window, [&] {
-    QList<QPair<QString, QString>> items;
-    for (const auto &v : hotwords()) {
-      auto o = v.toObject();
-      items.append({o.value("words").toString(), o.value("words").toString()});
-    }
-    showList("常用语", items);
+    clearLayout(root);
+    root->addWidget(new QLabel("正在加载常用语…"));
+    wetype::HotwordRequest::start(&window, {}, [&](const QJsonArray &words, const QString &error) {
+      QList<QPair<QString, QString>> items;
+      for (const auto &value : words) {
+        const auto text = value.toObject().value("words").toString();
+        if (!text.isEmpty())
+          items.append({text, text});
+      }
+      showList(!error.isEmpty() ? error : items.isEmpty() ? "暂无常用语" : "常用语", items);
+    });
   });
   QObject::connect(symbols, &QPushButton::clicked, &window, [&] {
     clearLayout(root);
@@ -473,7 +465,7 @@ int main(int argc, char **argv) {
             auto *button = new QPushButton(text);
             button->setFocusPolicy(Qt::NoFocus);
             button->setFixedSize(38, 32);
-            QObject::connect(button, &QPushButton::clicked, &window, [&, text] {
+            QObject::connect(button, &QPushButton::clicked, &window, [&window, text = text] {
               window.finish("commit", text);
             });
             grid->addWidget(button, n / 9, n % 9);
