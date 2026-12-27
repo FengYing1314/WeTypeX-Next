@@ -1,5 +1,6 @@
 """合成 PCM 帧、受控的停止顺序和真实控制线程，不使用麦克风或模型。"""
 import json
+import os
 from pathlib import Path
 import shutil
 import wave
@@ -61,6 +62,20 @@ class VoiceJobs(unittest.TestCase):
         self.assertTrue(job.done.is_set())
         self.assertEqual(self.service.latest['state'], 'final')
         return self.service.latest
+
+    def test_resident_controller_tracks_native_voice_revision(self):
+        root = voice.STATE / 'tree'
+        for directory in ('scripts', 'cmake', 'src/backend'):
+            (root / directory).mkdir(parents=True)
+        shutil.copy(SCRIPTS.parent / 'cmake/voice-sources.txt', root / 'cmake')
+        script = root / 'scripts/voice_stream.py'
+        script.touch()
+        native = root / 'src/backend/native_voice.cpp'
+        with patch.dict(os.environ, WETYPE_VOICE_REVISION=''), patch.object(voice, '__file__', str(script)):
+            native.write_text('old')
+            before = voice.code_revision()
+            native.write_text('new')
+            self.assertNotEqual(before, voice.code_revision())
 
     def test_short_slow_file_reaches_eof(self):
         result = self.transcribe(bytes(1280), 1920)

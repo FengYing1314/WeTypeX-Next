@@ -1,0 +1,15 @@
+scripts/engine_sandbox.py
+scripts/preferences.py
+scripts/voice_stream.py
+scripts/local_voice.py
+scripts/optional_voice.py
+data/local-voice-model.json
+data/optional-voice-models.json
+src/backend/engine_symbols.hpp
+src/backend/business_services.cpp
+src/backend/native_voice.hpp
+src/backend/native_voice.cpp
+src/backend/macos_host.cpp
+src/sherpavoice/main.cpp
+src/sherpavoice/c-api.h
+src/localvoice/*.rs

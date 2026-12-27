@@ -46,9 +46,11 @@ def code_revision():
         return configured
     # Source-tree CLI usage has no generated wrapper.
     root = Path(__file__).resolve().parent.parent
-    files = [root / name for name in ('scripts/engine_sandbox.py', 'scripts/preferences.py', 'scripts/voice_stream.py', 'scripts/local_voice.py', 'scripts/optional_voice.py', 'data/local-voice-model.json', 'data/optional-voice-models.json', 'src/sherpavoice/main.cpp', 'src/sherpavoice/c-api.h')]
-    files += sorted((root / 'src/localvoice').glob('*.rs'))
-    if not all(path.is_file() for path in files):
+    manifest = root / 'cmake/voice-sources.txt'
+    if manifest.is_file():
+        files = [path for pattern in manifest.read_text(encoding='utf-8').splitlines()
+                 for path in sorted(root.glob(pattern))]
+    else:
         files = [Path(__file__).resolve()]
     hashes = ''.join(hashlib.sha256(path.read_bytes()).hexdigest() + '\n' for path in files)
     return hashlib.sha256(hashes.encode()).hexdigest()
