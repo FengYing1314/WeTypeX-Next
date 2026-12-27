@@ -692,6 +692,7 @@ class WeType : public InputMethodEngineV2 {
       voiceError_;
   int voiceLevel_ = 0;
   pid_t syncChild_ = -1;
+  std::vector<pid_t> aiWindows_;
   bool replayingKeys_ = false, replayingCursor_ = false;
   const KeyEvent *currentKeyEvent_ = nullptr;
   bool replayingForwarded_ = false;
@@ -2775,6 +2776,39 @@ class WeType : public InputMethodEngineV2 {
            program == "com.vscodium.codium" ||
            program == "com.vscodium.codium-insiders";
   }
+  bool aiShortcut(InputContext *ic, const Key &key) const {
+    constexpr auto blocked =
+        uint64_t(CapabilityFlag::Password) | uint64_t(CapabilityFlag::Sensitive) |
+        uint64_t(CapabilityFlag::Terminal) | uint64_t(CapabilityFlag::Url) |
+        uint64_t(CapabilityFlag::Email) | uint64_t(CapabilityFlag::Number) |
+        uint64_t(CapabilityFlag::Digit) | uint64_t(CapabilityFlag::Dialable);
+    return WETYPE_ENABLE_AI && networkEnabled() && *config_.shortcuts->aiAssistant &&
+           !(ic->capabilityFlags().toInteger() & blocked) &&
+           ic->capabilityFlags().test(CapabilityFlag::SurroundingText) &&
+           key.checkKeyList(*config_.shortcuts->aiAssistantKeys);
+  }
+  bool previewAI(InputContext *ic) {
+    const auto &surrounding = ic->surroundingText();
+    if (!surrounding.isValid() || !surrounding.cursor())
+      return false;
+    const auto &all = surrounding.text();
+    const auto cursor = utf8::ncharByteLength(all.begin(), surrounding.cursor());
+    if (cursor <= 0 || size_t(cursor) > all.size())
+      return false;
+    std::string_view question(all.data(), size_t(cursor));
+    if (question.size() > 4096) {
+      question.remove_prefix(question.size() - 4096);
+      while (!question.empty() && (static_cast<unsigned char>(question.front()) & 0xc0) == 0x80)
+        question.remove_prefix(1);
+    }
+    while (!question.empty() && std::isspace(static_cast<unsigned char>(question.back())))
+      question.remove_suffix(1);
+    const auto pid = wetype::previewQuestion(WETYPE_AI, question);
+    if (pid <= 0)
+      return false;
+    aiWindows_.push_back(pid);
+    return true;
+  }
   static bool englishCompletionField(InputContext *ic) {
     constexpr auto blocked =
         uint64_t(CapabilityFlag::Password) | uint64_t(CapabilityFlag::Sensitive) |
@@ -4060,6 +4094,11 @@ public:
             primeVoice();
           pollVModeWindow();
           pollDeviceChange();
+          aiWindows_.erase(std::remove_if(aiWindows_.begin(), aiWindows_.end(),
+              [](pid_t pid) {
+                const auto result = waitpid(pid, nullptr, WNOHANG);
+                return result == pid || (result < 0 && errno == ECHILD);
+              }), aiWindows_.end());
           if (*config_.update->autoUpdate &&
               time >= updateTick_ + 3600000000ULL) {
             updateTick_ = time;
@@ -4726,7 +4765,7 @@ public:
             (*config_.shortcuts->selectCtrl && bareModifier(key) &&
              (sym == FcitxKey_Control_L || sym == FcitxKey_Control_R)) ||
             (!s->english && vModeShortcut(key)) ||
-            (networkEnabled() && *config_.shortcuts->aiAssistant && key.checkKeyList(*config_.shortcuts->aiAssistantKeys)) ||
+            aiShortcut(ic, key) ||
             (voiceAvailable() &&
              ((*config_.voice->launchShortcut && key.checkKeyList(*config_.voice->launchKey)) ||
               (*config_.voice->holdShortcut && key.checkKeyList(*config_.voice->holdKey))));
@@ -5053,41 +5092,15 @@ public:
         (!s->english && s->vMode && vModeKey) ||
         (!hasComposition &&
         ((!s->english && vModeKey) ||
-         (networkEnabled() && *config_.shortcuts->aiAssistant &&
-          key.checkKeyList(*config_.shortcuts->aiAssistantKeys))));
+         aiShortcut(ic, key)));
     if (commandModifiers && !idleShortcut &&
         !(hasComposition && compositionShortcutKey(key)))
       return;
     if (ic->capabilityFlags().test(CapabilityFlag::Password))
       return;
-    if (WETYPE_ENABLE_AI && networkEnabled() && !s->vMode &&
-        s->preedit.empty() && *config_.shortcuts->aiAssistant &&
-        key.checkKeyList(*config_.shortcuts->aiAssistantKeys)) {
-      const auto &surrounding = ic->surroundingText();
-      if (surrounding.isValid() && surrounding.cursor()) {
-        const auto &all = surrounding.text();
-        auto byteCursor =
-            utf8::ncharByteLength(all.begin(), surrounding.cursor());
-        if (byteCursor > 0 && size_t(byteCursor) <= all.size()) {
-          std::string question = all.substr(0, size_t(byteCursor));
-          constexpr size_t MaxContextBytes = 4096;
-          if (question.size() > MaxContextBytes) {
-            size_t begin = question.size() - MaxContextBytes;
-            while (begin < question.size() &&
-                   (static_cast<unsigned char>(question[begin]) & 0xc0) == 0x80)
-              ++begin;
-            question.erase(0, begin);
-          }
-          while (!question.empty() &&
-                 std::isspace(static_cast<unsigned char>(question.back())))
-            question.pop_back();
-          if (!question.empty()) {
-            startProcess({WETYPE_AI, question});
-            e.filterAndAccept();
-            return;
-          }
-        }
-      }
+    if (!hasComposition && !s->vMode && aiShortcut(ic, key) && previewAI(ic)) {
+      e.filterAndAccept();
+      return;
     }
     if (s->english) {
       if (!s->fullWidth && nativeEnglishField(ic))

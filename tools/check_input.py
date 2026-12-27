@@ -90,6 +90,11 @@ def helper(role, args):
                 sys.stdout.buffer.flush()
                 if b'"ready"' in line:
                     (ROOT / "ready").touch()
+    elif role == "ai":
+        data = sys.stdin.buffer.read()
+        with (ROOT / "ai.log").open("a") as stream:
+            print(json.dumps([args == ["--preview-stdin"], len(data),
+                              data.decode("utf-8").endswith("fixture")]), file=stream)
     elif role == "account":
         with ACCOUNT.open("a") as output:
             print(*args, file=output)
@@ -169,11 +174,27 @@ def client():
     assert ACCOUNT.read_text().splitlines() == ["group-info 0", "set-functions 8 263"]
     assert "device_clipboard_sync" not in settings()
     print("设备开关仅按用户修改写入，通过")
+    event_file = ROOT / "ai.log"
+    def ai_events():
+        if not event_file.exists():
+            return []
+        return [json.loads(line) for line in event_file.read_text().splitlines()]
+    preceding = "测" * 1600 + "fixture"
+    for flag in (8, 1 << 36, 1 << 32, 1 << 12, 1 << 7, 0):
+        context("SetCapability", "(t)", base | flag)
+        context("SetSurroundingText", "(suu)", preceding, len(preceding), len(preceding))
+        key("=")
+    wait(lambda: bool(ai_events()))
+    assert ai_events() == [[True, 4096, True]]
+    context("SetSurroundingText", "(suu)", "", 0, 0)
+    commits.clear()
+    print("敏感与特殊输入框不提取，普通输入框只预览，通过")
     for char in "shi":
         key(char)
     wait(lambda: len(candidates) >= 3)
     key(" ")
     wait(lambda: len(commits) == 1)
+    assert len(ai_events()) == 1
     print("真实核心拼音输入，通过")
 
 

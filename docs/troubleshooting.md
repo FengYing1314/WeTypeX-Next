@@ -256,7 +256,7 @@ Qt5 的设置、AI、隔空传送和 V 快捷栏窗口在创建应用前启用�
 fcitx5-wetypex-setup --icons-only --download --accept-upstream-license
 ```
 
-Qt WebEngine 无法启动时，检查 QtWebEngine 软件包（如 Arch 的 `qt6-webengine`）、图形驱动和桌面沙箱配置。AI 结果保存在 `~/.local/share/fcitx5-wetypex/ai/`，其中可能含有用户问题，请勿直接公开。
+Qt WebEngine 无法启动时，检查 QtWebEngine 软件包（如 Arch 的 `qt6-webengine`）、图形驱动和桌面沙箱配置。预览本身不发起请求。用户确认后，查看器在临时目录接收回答，关闭后清理。诊断目录 `~/.local/share/fcitx5-wetypex/ai/` 中的日志及旧版结果可能包含私人内容，请勿直接公开。
 
 ## 隔空传送无法连接
 

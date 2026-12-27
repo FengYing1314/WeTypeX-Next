@@ -1921,7 +1921,7 @@ int main(int argc, char **argv) {
   auto *aiShortcutRow = shortcutRow(
       "AI 助手  Beta",
       wetype::settingBool(settings.value("ai_assistant"), true), {"="},
-      "输入后按「=」可使用 AI 提问、表情推荐等功能", true, "ai_assistant");
+      "按快捷键预览光标前的文字，确认后发送给腾讯 AI 服务", true, "ai_assistant");
   aiShortcutRow->setObjectName("aiShortcutRow");
   quickShortcutRows.append(aiShortcutRow);
 #endif
