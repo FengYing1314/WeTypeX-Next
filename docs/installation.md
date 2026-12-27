@@ -164,7 +164,7 @@ Nix 包支持通过 `.override` 调整以下参数：
 
 `defaultSettings` 转换为 UTF-8 JSON，大小上限为 16 KiB。后端首次启动或显式执行 `fcitx5-wetypex-init-settings` 时，以原子方式创建权限为 `0600` 的偏好文件；已有文件或符号链接保持原样，之后仍可在界面修改。配置目录只读而无法创建文件时，输入法读取包内默认值继续运行。只读查询不会创建偏好。语音任务和模型管理命令共用此默认值，显式指定的 `--model` 优先。字段名和类型由设置读取逻辑解释，构建时只检查类型为属性集和大小。默认值会进入 Nix store，请只放非敏感偏好。
 
-自行编译可使用相同的 CMake 选项 `WETYPE_ENABLE_AI`、`WETYPE_ENABLE_VOICE`、`WETYPE_ENABLE_THEME`（默认全部开启），以及 `WETYPE_DEFAULT_SETTINGS_FILE`（默认不预置）。关闭可选功能会保留用户原有的相关偏好。
+自行编译可使用相同的 CMake 选项 `WETYPE_ENABLE_AI`、`WETYPE_ENABLE_VOICE`、`WETYPE_ENABLE_THEME`（默认全部开启），以及 `WETYPE_DEFAULT_SETTINGS_FILE`（默认不预置）。关闭可选功能会保留用户原有的相关偏好。由系统统一更新适配器的包可设置 `WETYPE_PACKAGE_UPDATES=OFF`，原版运行时的兼容更新仍由用户控制。
 
 ### Nix 下的更新
 

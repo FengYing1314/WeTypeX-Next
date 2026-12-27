@@ -32,8 +32,9 @@ static uint32_t darwin_mask(std::ctype_base::mask m) {
     r |= 0x80; // libc++'s regex-only word mask in these builds.
   return r;
 }
+// 宿主已用 RTLD_GLOBAL 加载选定的 libc++，避免另开一份系统库。
 extern "C" void *wetype_locale_use_facet(void *locale, void *id) {
-  static void *h = dlopen("libc++.so.1", RTLD_NOW);
+  static void *h = dlopen(nullptr, RTLD_NOW);
   static auto fn = (void *(*)(void *, void *))dlsym(
       h, "_ZNKSt3__16locale9use_facetERNS0_2idE");
   void *facet = fn(locale, id);
@@ -61,7 +62,7 @@ extern "C" void *wetype_locale_use_facet(void *locale, void *id) {
   return c->object;
 }
 extern "C" uint32_t wetype_get_classname(const char *s, bool ignorecase) {
-  static void *h = dlopen("libc++.so.1", RTLD_NOW);
+  static void *h = dlopen(nullptr, RTLD_NOW);
   static auto fn = (std::ctype_base::mask (*)(const char *, bool))dlsym(
       h, "_ZNSt3__115__get_classnameEPKcb");
   return darwin_mask(fn(s, ignorecase));

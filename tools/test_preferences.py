@@ -73,7 +73,7 @@ class PreferenceTests(unittest.TestCase):
         (data / "runtime/manifest.txt").touch()
         (data / "account").mkdir()
         (data / "account/identity.json").write_bytes(b'{"uin":1,"device_code":"fixture"}')
-        for name in ("preferences.py", "runtime-lease.sh"):
+        for name in ("preferences.py", "engine_sandbox.py", "runtime-lease.sh"):
             source = "runtime_lease.sh.in" if name.endswith(".sh") else name
             shutil.copy(SCRIPTS / source, self.share / name)
         sandbox = self.root / "sandbox"

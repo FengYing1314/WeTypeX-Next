@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QElapsedTimer>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalSocket>
@@ -52,6 +53,19 @@ inline void initializeHighDpi() {
   QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
   QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 #endif
+}
+
+inline void startAccount(QProcess *process, const QString &program,
+                         const QStringList &arguments) {
+  if (arguments.size() < 2 || arguments.front() == QStringLiteral("sync-now")) {
+    process->start(program, arguments);
+    return;
+  }
+  const auto request = QJsonDocument(QJsonArray::fromStringList(arguments))
+                           .toJson(QJsonDocument::Compact);
+  process->start(program, {QStringLiteral("--stdin")});
+  process->write(request);
+  process->closeWriteChannel();
 }
 
 inline void stopProcess(QProcess &process, QObject *owner) {

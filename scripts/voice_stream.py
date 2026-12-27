@@ -23,6 +23,7 @@ import time
 import uuid
 
 import preferences
+import engine_sandbox
 
 DATA = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
 STATE = Path(os.environ.get('WETYPE_STATE_DIR', DATA / 'fcitx5-wetypex/state'))
@@ -41,7 +42,7 @@ def code_revision():
         return configured
     # Source-tree CLI usage has no generated wrapper.
     root = Path(__file__).resolve().parent.parent
-    files = [root / name for name in ('scripts/preferences.py', 'scripts/voice_stream.py', 'scripts/local_voice.py', 'scripts/optional_voice.py', 'data/local-voice-model.json', 'data/optional-voice-models.json', 'src/sherpavoice/main.cpp', 'src/sherpavoice/c-api.h')]
+    files = [root / name for name in ('scripts/engine_sandbox.py', 'scripts/preferences.py', 'scripts/voice_stream.py', 'scripts/local_voice.py', 'scripts/optional_voice.py', 'data/local-voice-model.json', 'data/optional-voice-models.json', 'src/sherpavoice/main.cpp', 'src/sherpavoice/c-api.h')]
     files += sorted((root / 'src/localvoice').glob('*.rs'))
     if not all(path.is_file() for path in files):
         files = [Path(__file__).resolve()]
@@ -362,23 +363,11 @@ class Backend:
         wrapper = shutil.which(os.environ.get('WETYPE_SANDBOX') or 'bwrap')
         if not wrapper:
             raise RuntimeError('请先安装 Bubblewrap')
-        command = [wrapper, '--unshare-pid',
-                   '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
-                   '--ro-bind-try', '/lib64', '/lib64', '--symlink', 'usr/bin', '/bin',
-                   '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/etc']
-        for name in ('resolv.conf', 'hosts', 'nsswitch.conf'):
-            command += ['--ro-bind', '/etc/' + name, '/etc/' + name]
-        for path in ('/etc/ssl', '/etc/pki', '/etc/ca-certificates'):
-            command += ['--ro-bind-try', path, path]
-        command += ['--ro-bind', str(RUNTIME), '/input', '--ro-bind', str(SUPPORT), '/support',
-                    '--bind', str(directory), '/work', '--chdir', '/work',
-                    '--setenv', 'PATH', '/usr/bin', '--setenv', 'HOME', '/work',
-                    '--setenv', 'WETYPE_SUPPORT_DIR', '/support',
-                 '--setenv', 'WETYPE_ENGINE_PROVIDER', os.environ.get('WETYPE_ENGINE_PROVIDER', 'auto'),
+        command = engine_sandbox.engine(wrapper, RUNTIME, SUPPORT, directory, network=True, parent=False)
+        command += [
                     '--setenv', 'WETYPE_WORK_DIR', '/work/business',
                     '--setenv', 'WETYPE_IDENTITY_FILE', '/work/identity.json',
-                    '--setenv', 'WETYPE_DEVICE_MODEL', 'LINUX',
-                    '--setenv', 'WETYPE_NETWORK_LIVE', '1']
+                    '--setenv', 'WETYPE_DEVICE_MODEL', 'LINUX']
         vad = Path(os.environ.get('WETYPE_VAD_DIR', DATA / 'fcitx5-wetypex/voice/vad'))
         if vad.is_dir():
             command += ['--ro-bind', str(vad), '/voice-vad', '--setenv', 'WETYPE_VAD_DIR', '/voice-vad']
@@ -462,11 +451,7 @@ class LocalBackend(Backend):
             wrapper = shutil.which(os.environ.get('WETYPE_SANDBOX') or 'bwrap')
             if not wrapper or not os.access(binary, os.X_OK):
                 raise RuntimeError('当前安装缺少离线语音组件或 Bubblewrap，请更新 WeTypeX')
-            command = [wrapper, '--unshare-net', '--unshare-pid',
-                       '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib',
-                       '--ro-bind-try', '/lib64', '/lib64', '--symlink', 'usr/bin', '/bin',
-                       '--ro-bind-try', '/nix/store', '/nix/store',
-                       '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+            command = engine_sandbox.sandbox(wrapper, parent=False) + [
                        '--ro-bind', str(self.model_path), '/model',
                        '--ro-bind', str(SUPPORT), '/support']
             if runtime_path:

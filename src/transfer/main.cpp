@@ -1160,9 +1160,9 @@ private:
           if (!closing_ && pendingStart_ && !accountBusy_ && home_->isVisible())
             requestStart(pendingPeer_);
         });
-    process->start(qEnvironmentVariable("WETYPE_ACCOUNT_TOOL",
-                                        QStringLiteral(WETYPE_ACCOUNT_TOOL)),
-                   arguments);
+    wetype::startAccount(process, qEnvironmentVariable("WETYPE_ACCOUNT_TOOL",
+                                                       QStringLiteral(WETYPE_ACCOUNT_TOOL)),
+                         arguments);
   }
 
   void sendSession(const QJsonObject &command) {

@@ -40,7 +40,11 @@ def call(*arguments):
     if preferences.offline():
         return {"ok": False}
     try:
-        result = subprocess.run([account_tool, *arguments], capture_output=True, timeout=35)
+        if arguments[0] == "send-clipboard":
+            result = subprocess.run([account_tool, "--stdin"], input=json.dumps(arguments, ensure_ascii=False).encode(),
+                                    capture_output=True, timeout=35)
+        else:
+            result = subprocess.run([account_tool, *arguments], capture_output=True, timeout=35)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return {"ok": False}
     if not result.stdout:

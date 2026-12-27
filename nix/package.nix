@@ -6,6 +6,7 @@
   symlinkJoin,
   cmake,
   ninja,
+  makeWrapper,
   rustc,
   pkg-config,
   kdePackages,
@@ -98,6 +99,12 @@ let
     ]
   );
   nsswitch = writeText "wetypex-nsswitch.conf" "hosts: files dns\n";
+  sandboxPaths = writeText "wetypex-sandbox-paths.json" (builtins.toJSON {
+    path = runtimePath;
+    zoneinfo = "${tzdata}/share/zoneinfo";
+    ca = "${cacert}/etc/ssl/certs/ca-bundle.crt";
+    inherit nsswitch;
+  });
   # Keep the same fixed revision as CMake, with no configure-time download.
   kqueueSource = fetchFromGitHub {
     owner = "mheily";
@@ -121,13 +128,11 @@ stdenv.mkDerivation {
       ]);
   };
 
-  patches = [ ./runtime.patch ];
-  patchFlags = [ "-p1" "--fuzz=0" ];
-
   nativeBuildInputs = [
     cmake
     ninja
     pkg-config
+    makeWrapper
     wayland-scanner
     kdePackages.extra-cmake-modules
     kdePackages.wrapQtAppsHook
@@ -151,24 +156,17 @@ stdenv.mkDerivation {
   ++ lib.optional enableAI kdePackages.qtwebengine
   ++ lib.optional enableLayerShell kdePackages.layer-shell-qt;
 
-  postPatch = ''
-    substituteInPlace scripts/fcitx5-wetypex-init-settings.sh.in \
-      --replace-fail 'exec python3' 'exec ${python}/bin/python3'
-    substituteInPlace scripts/fcitx5-wetypex-update.sh.in \
-      --replace-fail 'PACKAGE_UPDATES = True' 'PACKAGE_UPDATES = False'
-    while IFS= read -r -d "" file; do
-      substituteInPlace "$file" \
-        --replace-quiet '@NIX_RUNTIME_PATH@' '${runtimePath}' \
-        --replace-quiet '@NIX_PYTHON@' '${python}/bin/python3' \
-        --replace-quiet '@NIX_BASH@' '${bash}/bin/bash' \
-        --replace-quiet '@NIX_CA_BUNDLE@' '${cacert}/etc/ssl/certs/ca-bundle.crt' \
-        --replace-quiet '@NIX_NSSWITCH@' '${nsswitch}' \
-        --replace-quiet '@NIX_TZDIR@' '${tzdata}/share/zoneinfo' \
-        --replace-quiet '@NIX_LIBCXX@' '${lib.getLib llvmPackages.libcxx}/lib/libc++.so.1' \
-        --replace-quiet '@NIX_LIBCXXABI@' '${lib.getLib llvmPackages.libcxx}/lib/libc++abi.so.1' \
-        --replace-quiet '@NIX_OUT@' "$out"
-    done < <(grep -rlZ '@NIX_' scripts src tools)
-    patchShebangs scripts tools
+  postInstall = ''
+    install -Dm444 ${sandboxPaths} "$out/share/fcitx5-wetypex/sandbox-paths.json"
+    patchShebangs "$out/bin" "$out/share/fcitx5-wetypex"
+    for name in backend account setup sync syncd update init-settings ai voice; do
+      program="$out/bin/fcitx5-wetypex-$name"
+      if [ -x "$program" ]; then
+        wrapProgram "$program" --prefix PATH : '${runtimePath}' \
+          --set-default TZDIR '${tzdata}/share/zoneinfo' \
+          --set-default SSL_CERT_FILE '${cacert}/etc/ssl/certs/ca-bundle.crt'
+      fi
+    done
   '';
 
   preFixup = ''
@@ -190,6 +188,9 @@ stdenv.mkDerivation {
     "-DWETYPE_ENABLE_VOICE=${lib.boolToString enableVoice}"
     "-DWETYPE_ENABLE_THEME=${lib.boolToString enableWeTypeTheme}"
     "-DWETYPE_DEFAULT_SETTINGS_FILE=${defaultSettingsFile}"
+    "-DWETYPE_PACKAGE_UPDATES=OFF"
+    "-DWETYPE_LIBCXX=${lib.getLib llvmPackages.libcxx}/lib/libc++.so.1"
+    "-DWETYPE_LIBCXXABI=${lib.getLib llvmPackages.libcxx}/lib/libc++abi.so.1"
     "-DWETYPE_BUNDLED_CURL=OFF"
     "-DWETYPE_CLANGXX=${llvmPackages.libcxxStdenv.cc}/bin/clang++"
   ] ++ lib.optionals arm64 [

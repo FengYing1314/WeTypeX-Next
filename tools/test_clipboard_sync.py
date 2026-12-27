@@ -38,8 +38,11 @@ class ClipboardSyncTests(unittest.TestCase):
 
         if args[1] == 'group-info':
             return reply(json.dumps(self.group))
-        if args[1] == 'send-clipboard':
-            self.sent.append(args[3])
+        if args[1] == '--stdin':
+            command, _, text = json.loads(kwargs['input'])
+            self.assertEqual(command, 'send-clipboard')
+            self.assertEqual(len(args), 2)
+            self.sent.append(text)
             return reply('{"ok":true,"version":3}')
         if args[1] == '--normalize-image':
             if self.normalize is None:

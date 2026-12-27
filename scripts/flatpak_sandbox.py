@@ -12,6 +12,16 @@ import sys
 def main(arguments):
     if not pathlib.Path('/.flatpak-info').is_file():
         raise RuntimeError('the Flatpak engine launcher requires a Flatpak sandbox')
+    # 与 Bubblewrap 的 --args 保持一致。仅内部启动器提供的私有环境块。
+    if arguments[:1] == ['--args'] and len(arguments) >= 2:
+        with os.fdopen(int(arguments[1]), 'rb') as stream:
+            data = stream.read(131073)
+        if len(data) > 131072 or not data.endswith(b'\0'):
+            raise ValueError('invalid private environment')
+        fields = data[:-1].decode('utf-8').split('\0')
+        if len(fields) % 3 or any(op != '--setenv' for op in fields[::3]):
+            raise ValueError('invalid private environment')
+        arguments = fields + arguments[2:]
     mounts, environment = {}, {}
     offline, parent_death = False, False
     index = 0

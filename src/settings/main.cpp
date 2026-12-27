@@ -75,9 +75,6 @@ static QString processStartTicks(int pid) {
 static void runAccount(QWidget *owner, const QStringList &arguments,
                        std::function<void(int, const QJsonObject &)> done) {
   auto *process = new QProcess(owner);
-  process->setProgram(
-      qEnvironmentVariable("WETYPE_ACCOUNT_TOOL", WETYPE_ACCOUNT_TOOL));
-  process->setArguments(arguments);
   wetype::onProcessDone(
       process, owner,
       [process, done = std::move(done)](int code, QProcess::ExitStatus) {
@@ -86,7 +83,8 @@ static void runAccount(QWidget *owner, const QStringList &arguments,
         done(code, result);
         process->deleteLater();
       });
-  process->start();
+  wetype::startAccount(process, qEnvironmentVariable("WETYPE_ACCOUNT_TOOL", WETYPE_ACCOUNT_TOOL),
+                       arguments);
 }
 static bool writeFile(const QString &name, const QByteArray &bytes) {
   QDir().mkpath(QFileInfo(name).absolutePath());
@@ -407,10 +405,8 @@ class PairingOverlay final : public QWidget {
   void start(const QStringList &arguments) {
     if (process_.state() != QProcess::NotRunning)
       return;
-    process_.setProgram(
-        qEnvironmentVariable("WETYPE_ACCOUNT_TOOL", WETYPE_ACCOUNT_TOOL));
-    process_.setArguments(arguments);
-    process_.start();
+    wetype::startAccount(&process_, qEnvironmentVariable("WETYPE_ACCOUNT_TOOL", WETYPE_ACCOUNT_TOOL),
+                         arguments);
   }
   void finish(int exitCode) {
     const auto document =
@@ -2272,7 +2268,8 @@ int main(int argc, char **argv) {
         QUrl("https://github.com/FengYing1314/WeTypeX-Next/releases/tag/v" + latest));
   });
   about.body->addWidget(rowsCard(
-      {row("有新版本时自动更新", {},
+      {row(WETYPE_PACKAGE_UPDATES ? "有新版本时自动更新" : "原版核心自动更新",
+           WETYPE_PACKAGE_UPDATES ? "" : "适配器由软件包管理器更新",
            toggle(wetype::settingBool(settings.value("auto_update"), true),
                   true, "auto_update"),
            48),

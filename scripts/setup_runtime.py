@@ -362,16 +362,9 @@ def validate_runtime(target,user_snapshot=None,report=None,converted_snapshot=No
     except (subprocess.TimeoutExpired,ValueError,OSError):
         return False,'unable to check UTF-8 JSON compatibility'
     with tempfile.TemporaryDirectory(prefix='.wetypex-check-') as work:
-        command=[bwrap,'--unshare-net','--unshare-pid','--die-with-parent',
-                 '--ro-bind','/usr','/usr','--symlink','usr/lib','/lib',
-                 '--ro-bind-try','/lib64','/lib64','--symlink','usr/bin','/bin',
-                 '--proc','/proc','--dev','/dev','--tmpfs','/tmp',
-                 '--ro-bind',str(target),'/input','--ro-bind',str(support),'/support',
-                 '--bind',work,'/work','--chdir','/work',
-                 '--setenv','PATH','/usr/bin','--setenv','HOME','/work',
-                 '--setenv','WETYPE_SUPPORT_DIR','/support',
-                 '--setenv', 'WETYPE_ENGINE_PROVIDER', os.environ.get('WETYPE_ENGINE_PROVIDER', 'auto'),
-                 '/support/wetypex-engine-host','/input','validate']
+        from engine_sandbox import engine
+        command = engine(bwrap, target, support, work) + [
+            '/support/wetypex-engine-host', '/input', 'validate']
         try:
             result=probe_core(command,work,user_snapshot,report,seed_common_phrase,timeout,transport_probe)
         except subprocess.TimeoutExpired:

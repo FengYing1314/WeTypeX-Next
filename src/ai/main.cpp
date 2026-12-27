@@ -140,7 +140,7 @@ public:
   }
 
   explicit AiWindow(const QString &initialResponse, const QString &initialQuery,
-                    const QString &initialAsk) {
+                    const QString &initialAsk, bool preview) {
     setWindowFlag(Qt::FramelessWindowHint);
     setWindowIcon(QIcon::fromTheme(QStringLiteral("fcitx5-wetypex")));
     setWindowTitle(QStringLiteral("问Ai"));
@@ -280,7 +280,13 @@ public:
 
     if (!initialAsk.isEmpty()) {
       input_->setText(initialAsk);
-      QTimer::singleShot(0, this, [this] { ask(false); });
+      if (preview) {
+        response_->setHtml(statusPage(initialAsk, QStringLiteral(
+            "这是光标前的文字。可在下方编辑，按回车或点击发送后才会提交给腾讯 AI 服务。"), false));
+        input_->setFocus();
+      } else {
+        QTimer::singleShot(0, this, [this] { ask(false); });
+      }
     } else if (!initialResponse.isEmpty()) {
       loadResponse(initialResponse, initialQuery);
     } else {
@@ -375,7 +381,9 @@ private:
           process->deleteLater();
         });
     process->start(QStringLiteral(WETYPE_AI_HELPER),
-                   {QStringLiteral("--fetch"), output, question});
+                   {QStringLiteral("--fetch"), output, QStringLiteral("--stdin")});
+    process->write(question.toUtf8());
+    process->closeWriteChannel();
   }
 
   QWebEngineView *response_ = nullptr;
@@ -411,13 +419,23 @@ int main(int argc, char **argv) {
   QString initialResponse;
   QString initialQuery;
   QString initialAsk;
-  if (argc >= 2 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--ask")) {
+  const auto mode = argc >= 2 ? QString::fromLocal8Bit(argv[1]) : QString();
+  const bool preview = mode == QStringLiteral("--preview-stdin");
+  if (preview || mode == QStringLiteral("--ask-stdin")) {
+    QFile input;
+    if (!input.open(stdin, QIODevice::ReadOnly))
+      return 64;
+    const auto bytes = input.read(131073);
+    if (bytes.isEmpty() || bytes.size() > (preview ? 4096 : 131072))
+      return 64;
+    initialAsk = QString::fromUtf8(bytes);
+  } else if (mode == QStringLiteral("--ask")) {
     initialAsk = argc >= 3 ? QString::fromLocal8Bit(argv[2]) : QString();
   } else {
     initialResponse = argc >= 2 ? QString::fromLocal8Bit(argv[1]) : QString();
     initialQuery = argc >= 3 ? QString::fromLocal8Bit(argv[2]) : QString();
   }
-  AiWindow window(initialResponse, initialQuery, initialAsk);
+  AiWindow window(initialResponse, initialQuery, initialAsk, preview);
   window.show();
   return app.exec();
 }

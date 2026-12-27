@@ -69,7 +69,7 @@ struct DarwinTLSImage {
   uintptr_t data = 0, dataBytes = 0, end = 0;
 };
 static std::vector<DarwinTLSImage> tls_images;
-static std::string active_libcxx_path = "libc++.so.1";
+static std::string active_libcxx_path = WETYPE_LIBCXX;
 static uintptr_t stack_guard = 0xa35197bd82e436c1ULL;
 static bool service_mode = false;
 static std::string workspace_root = "/work";
@@ -3751,7 +3751,7 @@ int main(int argc, char **argv) {
   }
 #endif
   if (!dlopen(active_libcxx_path.c_str(), RTLD_NOW | RTLD_GLOBAL) ||
-      !dlopen("libc++abi.so.1", RTLD_NOW | RTLD_GLOBAL)) {
+      !dlopen(WETYPE_LIBCXXABI, RTLD_NOW | RTLD_GLOBAL)) {
     fputs(dlerror(), stderr);
     return 2;
   }
@@ -4254,10 +4254,19 @@ int main(int argc, char **argv) {
     _exit(87);
   }
   fprintf(stderr, "WXIME_INITIALIZE_RETURNED (not candidate proof)\n");
-  if (mode == "llm-service")
-    network_login_service(false);
   if (mode == "llm-service") {
-    run_llm_service(argc == 4 ? argv[3] : "用一句话介绍Linux");
+    std::string question;
+    if (argc == 4) {
+      question = argv[3]; // 保留历史独立命令入口。
+    } else {
+      question.resize(131073);
+      question.resize(fread(question.data(), 1, question.size(), stdin));
+    }
+    if (question.empty() || question.size() > 131072 ||
+        question.find('\0') != std::string::npos || !wire::validUtf8(question))
+      return 64;
+    network_login_service(false);
+    run_llm_service(question.c_str());
     _exit(0);
   }
   if (mode == "serve" && getenv("WETYPE_NETWORK_LIVE"))
