@@ -1,4 +1,5 @@
 #include "../src/plugin/preferences.hpp"
+#include "../src/common/clipboard_history.hpp"
 #include "../src/settings/original_windows.hpp"
 #include "../src/settings/preferences.hpp"
 #include <QTemporaryDir>
@@ -116,4 +117,25 @@ int main(int argc, char **argv) {
   struct stat st{};
   check(!stat(path().c_str(), &st) && (st.st_mode & 0777) == 0600,
         "用户文件权限");
+  namespace history = wetype::clipboard_history;
+  const auto state = path().parent_path() / "test-state";
+  const auto file = state / "clipboard-history.json";
+  history::remember(state, "第5章");
+  check(!history::visible(state) && std::filesystem::is_regular_file(file),
+        "关闭展示后不显示历史，也不删除已有文件");
+  write(R"({"clipboard_enabled":1})");
+  check(history::visible(state)->at(0) == "第5章", "开启后恢复历史");
+  check(!stat(file.c_str(), &st) && (st.st_mode & 0777) == 0600, "历史文件权限");
+  history::remember(state, "第5章");
+  struct stat again{};
+  check(!stat(file.c_str(), &again) && st.st_ino == again.st_ino,
+        "内容未变时不重复写文件");
+  for (int index = 0; index < 21; ++index)
+    history::remember(state, std::to_string(index));
+  history::remember(state, "2");
+  const auto entries = history::visible(state).value();
+  check(entries.size() == 20 && entries.front() == "2" &&
+            std::count(entries.begin(), entries.end(), "2") == 1, "去重并限制历史条数");
+  write("{");
+  check(!history::visible(state), "偏好损坏时隐藏旧记录");
 }

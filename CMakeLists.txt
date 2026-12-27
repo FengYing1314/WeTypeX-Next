@@ -93,7 +93,7 @@ target_compile_definitions(fcitx5-wetypex-transfer PRIVATE
   WETYPE_SUPPORT_DIR="${CMAKE_INSTALL_FULL_LIBDIR}/fcitx5-wetypex"
   WETYPE_SETTINGS="${CMAKE_INSTALL_FULL_BINDIR}/fcitx5-wetypex-settings")
 add_executable(fcitx5-wetypex-vmode src/vmode.cpp)
-target_link_libraries(fcitx5-wetypex-vmode PRIVATE ${WETYPE_QT_PACKAGE}::Widgets ${WETYPE_QT_PACKAGE}::Network)
+target_link_libraries(fcitx5-wetypex-vmode PRIVATE PkgConfig::JSONC ${WETYPE_QT_PACKAGE}::Widgets ${WETYPE_QT_PACKAGE}::Network)
 set(WETYPE_LAYER_SHELL "AUTO" CACHE STRING "Wayland V toolbar: AUTO, ON or OFF")
 set_property(CACHE WETYPE_LAYER_SHELL PROPERTY STRINGS AUTO ON OFF)
 if(NOT WETYPE_LAYER_SHELL MATCHES "^(AUTO|ON|OFF)$")

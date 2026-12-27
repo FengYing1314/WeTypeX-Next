@@ -96,6 +96,8 @@ def helper(role, args):
                 if b'"ready"' in line:
                     (ROOT / "ready").write_text("offline" if offline else "online")
     elif role == "vmode":
+        if (ROOT / "native-menu").exists():
+            raise SystemExit(69)
         message = dict(session=int(args[0]), epoch=int(args[3]), token=args[4],
                        action="commit", text="第5章")
         path = STATE / "vmode-action.json"
@@ -278,6 +280,28 @@ def client(kimpanel):
     context("SetSurroundingText", "(suu)", "", 0, 0)
     assert len(ai_events()) == 1
     print("数字键、点击和 V 工具栏保留原文，后续普通输入继续加空格，通过")
+
+    # 独立工具栏不可用时触发 Fcitx 原生菜单，不访问系统剪贴板。
+    history = STATE / "clipboard-history.json"
+    history.write_text('["第5章"]', encoding="utf-8")
+    (ROOT / "native-menu").touch()
+
+    def open_history():
+        compose("v ")
+        wait(lambda: "剪贴板" in candidates)
+        context("SelectCandidate", "(i)", candidates.index("剪贴板"))
+        wait(lambda: "剪贴板" not in candidates)
+
+    open_history()
+    assert not candidates, "关闭本地剪贴板展示后仍能看到旧记录"
+    assert json.loads(history.read_bytes()) == ["第5章"]
+    key(escape)
+    set_config("PhrasesClipboard", "Clipboard", True)
+    wait(lambda: settings().get("clipboard_enabled"))
+    open_history()
+    wait(lambda: "第5章" in candidates)
+    commit("1", "第5章")
+    print("原生菜单隐藏已关闭的剪贴板历史，开启后保留原文，通过")
 
     enter, backspace = 0xff0d, 0xff08
 

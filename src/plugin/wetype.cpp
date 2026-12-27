@@ -1,4 +1,5 @@
 #include "../common/appearance.hpp"
+#include "../common/clipboard_history.hpp"
 #include "../common/json.hpp"
 #include "../common/punctuation_override.hpp"
 #include "preferences.hpp"
@@ -1952,7 +1953,7 @@ class WeType : public InputMethodEngineV2 {
       instance_->reloadAddonConfig("classicui");
   }
   int64_t pairedGroup(wetype_config::WeTypeConfig *form = nullptr) const {
-    auto state = menuFile(stateDirectory() / "sync-state.json");
+    auto state = wetype::readJsonFile(stateDirectory() / "sync-state.json");
     const auto group = wire::number(state.get(), "group_id");
     if (form && group > 0 && wire::get(state.get(), "func_switch"))
       wetype_config::showDeviceMask(*form, int(wire::number(state.get(), "func_switch") & 7));
@@ -2014,51 +2015,11 @@ class WeType : public InputMethodEngineV2 {
     deviceNotice("设备开关未保存，请检查网络和配对状态后重试");
   }
   void recordClipboard(InputContext *ic) {
-    auto *addon = instance_->addonManager().addon("clipboard", true);
-    if (!addon)
+    if (!*config_.phrases->clipboard ||
+        ic->capabilityFlags().test(CapabilityFlag::Sensitive))
       return;
-    auto value = addon->call<IClipboard::clipboard>(ic);
-    if (value.empty() || value.size() > 16384)
-      return;
-    auto directory = stateDirectory();
-    std::error_code error;
-    std::filesystem::create_directories(directory, error);
-    if (error)
-      return;
-    chmod(directory.c_str(), 0700);
-    if (*config_.phrases->clipboard) {
-      auto path = directory / "clipboard-history.json";
-      std::vector<std::string> entries{value};
-      std::ifstream input(path);
-      std::string bytes((std::istreambuf_iterator<char>(input)), {});
-      if (bytes.size() <= 1048576) {
-        auto old = wire::parse(bytes);
-        if (old && json_object_is_type(old.get(), json_type_array))
-          for (size_t i = 0;
-               i < json_object_array_length(old.get()) && entries.size() < 20;
-               ++i) {
-            auto *item = json_object_array_get_idx(old.get(), i);
-            if (!json_object_is_type(item, json_type_string))
-              continue;
-            std::string text = json_object_get_string(item);
-            if (text.size() <= 16384 &&
-                std::find(entries.begin(), entries.end(), text) ==
-                    entries.end())
-              entries.push_back(std::move(text));
-          }
-      }
-      auto array = wire::Json(json_object_new_array());
-      for (const auto &entry : entries)
-        json_object_array_add(array.get(), json_object_new_string_len(
-                                               entry.data(), entry.size()));
-      auto temporary = path;
-      temporary += ".tmp";
-      std::ofstream output(temporary, std::ios::trunc);
-      output << wire::dump(array.get()) << '\n';
-      output.close();
-      chmod(temporary.c_str(), 0600);
-      std::filesystem::rename(temporary, path, error);
-    }
+    if (auto *addon = instance_->addonManager().addon("clipboard", true))
+      wetype::clipboard_history::remember(stateDirectory(), addon->call<IClipboard::clipboard>(ic));
   }
   bool voiceControl(const char *operation, bool traditional = false) {
     if (!WETYPE_ENABLE_VOICE)
@@ -2334,13 +2295,6 @@ class WeType : public InputMethodEngineV2 {
     s->vMenuEntries.clear();
     s->vMenuTitle.clear();
   }
-  static wire::Json menuFile(const std::filesystem::path &path) {
-    std::ifstream input(path);
-    std::string bytes(1048577, '\0');
-    input.read(bytes.data(), bytes.size());
-    bytes.resize(input.gcount());
-    return bytes.size() > 1048576 ? wire::Json{} : wire::parse(bytes);
-  }
   void nativeVMenu(InputContext *ic, VMenu kind, std::string title,
                    std::vector<std::pair<std::string, std::string>> entries) {
     auto *s = state(ic);
@@ -2396,7 +2350,7 @@ class WeType : public InputMethodEngineV2 {
                 {std::begin(kVTools), std::end(kVTools)});
   }
   void symbolVMenu(InputContext *ic, int groupIndex = -1) {
-    auto json = menuFile(WETYPE_SYMBOLS);
+    auto json = wetype::readJsonFile(WETYPE_SYMBOLS);
     std::vector<std::pair<std::string, std::string>> entries;
     std::string title = "符号";
     if (json && json_object_is_type(json.get(), json_type_array)) {
@@ -2462,18 +2416,13 @@ class WeType : public InputMethodEngineV2 {
       ic->inputPanel().reset();
       panel(ic, s);
     } else if (value == "clipboard") {
-      auto json = menuFile(stateDirectory() / "clipboard-history.json");
+      auto history = wetype::clipboard_history::visible(stateDirectory());
       std::vector<std::pair<std::string, std::string>> entries;
-      if (json && json_object_is_type(json.get(), json_type_array))
-        for (size_t i = 0; i < json_object_array_length(json.get()); ++i) {
-          auto *item = json_object_array_get_idx(json.get(), i);
-          if (json_object_is_type(item, json_type_string)) {
-            std::string text = json_object_get_string(item);
-            if (!text.empty() && text.size() <= 16384)
-              entries.emplace_back(text, text);
-          }
-        }
-      nativeVMenu(ic, VMenu::Clipboard, "剪贴板（退格返回）",
+      if (history)
+        for (const auto &text : *history)
+          entries.emplace_back(text, text);
+      nativeVMenu(ic, VMenu::Clipboard,
+                  history ? "剪贴板（退格返回）" : "剪贴板已关闭（退格返回）",
                   std::move(entries));
     } else if (value == "hotwords") {
       nativeVMenu(ic, VMenu::Hotwords, "正在加载常用语…", {});

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "json.hpp"
+#include "json_file.hpp"
 #include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
@@ -32,15 +32,7 @@ inline wire::Json read() {
     if (source.empty())
       return wire::object();
   }
-  if (stat(source.c_str(), &info) || !S_ISREG(info.st_mode))
-    return {};
-  std::ifstream input(source);
-  std::string bytes(maxBytes + 1, '\0');
-  input.read(bytes.data(), bytes.size());
-  bytes.resize(input.gcount());
-  if (input.bad() || bytes.size() > maxBytes)
-    return {};
-  auto json = wire::parse(bytes);
+  auto json = readJsonFile(source, maxBytes);
   if (!json || !json_object_is_type(json.get(), json_type_object))
     return {};
   json_object *offline = nullptr;
@@ -65,27 +57,7 @@ inline Result store(std::filesystem::path target, json_object *settings) {
     if (error)
       return Result::WriteError;
   }
-  auto temporary = target.string() + ".XXXXXX";
-  const int fd = mkostemp(temporary.data(), O_CLOEXEC);
-  if (fd < 0)
-    return Result::WriteError;
-  size_t offset = 0;
-  while (offset < bytes.size()) {
-    const auto count =
-        ::write(fd, bytes.data() + offset, bytes.size() - offset);
-    if (count > 0)
-      offset += size_t(count);
-    else if (count < 0 && errno == EINTR)
-      continue;
-    else
-      break;
-  }
-  const bool closed = close(fd) == 0;
-  if (offset == bytes.size() && closed &&
-      !::rename(temporary.c_str(), target.c_str()))
-    return Result::Saved;
-  unlink(temporary.c_str());
-  return Result::WriteError;
+  return replacePrivateFile(target, bytes) ? Result::Saved : Result::WriteError;
 }
 
 // 插件和设置页可能同时保存。短暂锁定稳定的父目录，在锁内仅合并本次改动。

@@ -1,4 +1,5 @@
 #include "common/hotword_client.hpp"
+#include "common/clipboard_history.hpp"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDateTime>
@@ -423,11 +424,13 @@ int main(int argc, char **argv) {
   });
   QObject::connect(clipboard, &QPushButton::clicked, &window, [&] {
     QList<QPair<QString, QString>> items;
-    QFile file(wetype::stateDirectory() + "/clipboard-history.json");
-    if (file.open(QIODevice::ReadOnly))
-      for (const auto &v : QJsonDocument::fromJson(file.readAll()).array())
-        items.append({v.toString().left(60), v.toString()});
-    showList("剪贴板", items);
+    auto history = wetype::clipboard_history::visible(wetype::stateDirectory().toStdString());
+    if (history)
+      for (const auto &value : *history) {
+        auto text = QString::fromStdString(value);
+        items.append({text.left(60), text});
+      }
+    showList(history ? "剪贴板" : "剪贴板已关闭", items);
   });
   QObject::connect(phrases, &QPushButton::clicked, &window, [&] {
     clearLayout(root);
