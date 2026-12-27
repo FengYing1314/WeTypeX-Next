@@ -1,7 +1,7 @@
 #include "../common/appearance.hpp"
 #include "../common/json.hpp"
 #include "../common/punctuation_override.hpp"
-#include "config.hpp"
+#include "preferences.hpp"
 #include "address_composition.hpp"
 #include "english_dictionary.hpp"
 #include "../common/local_dictionary.hpp"
@@ -72,11 +72,6 @@
 extern char **environ;
 namespace {
 using namespace fcitx;
-static bool preferencesMissing(const std::filesystem::path &path) {
-  std::error_code error;
-  return std::filesystem::symlink_status(path, error).type() ==
-         std::filesystem::file_type::not_found;
-}
 template <typename Context, typename Flag, typename = void>
 struct HasCursorCommit : std::false_type {};
 template <typename Context, typename Flag>
@@ -1241,10 +1236,8 @@ class WeType : public InputMethodEngineV2 {
     }
     syncChild_ = -1;
   }
-  int pageSize_ = 5;
-  bool vertical_ = false, chinesePunctuation_ = true, slashPunctuation_ = true,
-       symbolAutoChange_ = true, clipboardEnabled_ = false,
-       networkEnabled_ = true;
+  int pageSize() const { return *config_.appearance->pageSize; }
+  bool networkEnabled() const { return !*config_.input->standalone; }
   std::array<std::string, 128> punctuationMappings_;
   wetype_config::WeTypeConfig config_;
   wire::Json engineSettings_;
@@ -1294,7 +1287,7 @@ class WeType : public InputMethodEngineV2 {
         auto *s = ic->propertyFor(&factory_);
         if (!s->active || ic->capabilityFlags().test(CapabilityFlag::Password))
           continue;
-        s->candidatePage = s->candidateCursor / pageSize_;
+        s->candidatePage = s->candidateCursor / pageSize();
         if (s->vMenu != VMenu::None)
           updateVMenu(ic, s);
         else
@@ -1308,7 +1301,7 @@ class WeType : public InputMethodEngineV2 {
   std::optional<std::filesystem::file_time_type> dictionaryStamp_;
 
   void reloadLocalDictionary() {
-    const auto path = configPath().parent_path() / wetype::LocalDictionary::filename;
+    const auto path = wetype::preferences::path().parent_path() / wetype::LocalDictionary::filename;
     std::error_code error;
     const auto stamp = std::filesystem::last_write_time(path, error);
     if (error) {
@@ -1538,7 +1531,7 @@ class WeType : public InputMethodEngineV2 {
     if (hasPunctuationMapping(s, ascii, asciiMode))
       return punctuationMappings_[static_cast<unsigned char>(ascii)];
     const bool useEnglish = asciiMode || englishPunctuation(s);
-    if (ascii == '/' && slashPunctuation_ && !useEnglish)
+    if (ascii == '/' && *config_.input->slashPunctuation && !useEnglish)
       return "、";
     if (useEnglish)
       return entry->englishHalf;
@@ -1765,7 +1758,7 @@ class WeType : public InputMethodEngineV2 {
     // symbol and clears it when processing another mapped Chinese symbol.
     if (!asciiMode)
       finishPair(s);
-    const bool autoChangeActive = !customized && symbolAutoChange_ && !asciiMode &&
+    const bool autoChangeActive = !customized && *config_.input->symbolAutoChange && !asciiMode &&
                                   !englishPunctuation(s) &&
                                   !s->fullWidth;
     const bool numeric = autoChangeActive && s->symbolAutoState;
@@ -1850,42 +1843,6 @@ class WeType : public InputMethodEngineV2 {
       voice->smartPolish.setValue(false);
     }
   }
-  static std::filesystem::path configPath() {
-    const char *config = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
-    return (config && *config ? std::filesystem::path(config)
-                             : std::filesystem::path(home ? home : "") / ".config") /
-           "fcitx5/wetypex.json";
-  }
-  static bool storeSettings(json_object *settings) {
-    const auto path = configPath();
-    std::error_code error;
-    std::filesystem::create_directories(path.parent_path(), error);
-    if (error)
-      return false;
-    const auto bytes = wire::dump(settings) + '\n';
-    if (bytes.size() > 16384)
-      return false;
-    auto temporary = path.string() + ".XXXXXX";
-    const int fd = mkostemp(temporary.data(), O_CLOEXEC);
-    if (fd < 0)
-      return false;
-    size_t offset = 0;
-    while (offset < bytes.size()) {
-      const auto count = ::write(fd, bytes.data() + offset, bytes.size() - offset);
-      if (count > 0)
-        offset += size_t(count);
-      else if (count < 0 && errno == EINTR)
-        continue;
-      else
-        break;
-    }
-    const bool closed = close(fd) == 0;
-    if (offset == bytes.size() && closed &&
-        ::rename(temporary.c_str(), path.c_str()) == 0)
-      return true;
-    unlink(temporary.c_str());
-    return false;
-  }
   void resetPunctuationOverrides() {
     for (const auto &[id, ref] : contexts_)
       if (auto *ic = ref.get()) {
@@ -1897,53 +1854,31 @@ class WeType : public InputMethodEngineV2 {
   }
   bool rememberPunctuation(bool chinese) {
     // Patch only this preference; settings edited by another UI stay intact.
-    const auto readPath = preferencesMissing(configPath())
-                              ? std::filesystem::path(WETYPE_DEFAULT_SETTINGS)
-                              : configPath();
-    std::ifstream file(readPath);
-    std::string bytes(16385, '\0');
-    file.read(bytes.data(), bytes.size());
-    bytes.resize(file.gcount());
-    auto settings = bytes.size() > 16384 ? wire::Json{} : wire::parse(bytes);
-    if (!settings || !json_object_is_type(settings.get(), json_type_object))
+    auto patch = wire::object();
+    wire::put(patch.get(), "chinese_punctuation", chinese);
+    using Result = wetype::preferences::Result;
+    auto result = wetype::preferences::update(patch.get());
+    if (result != Result::Saved && result != Result::Unchanged)
       return false;
-    wire::put(settings.get(), "chinese_punctuation", chinese);
-    if (!storeSettings(settings.get()))
-      return false;
-    chinesePunctuation_ = chinese;
     config_.input.mutableValue()->chinesePunctuation.setValue(chinese);
     resetPunctuationOverrides();
     return true;
   }
   void reloadSettings() {
     finishNumericPreviews();
-    std::ifstream f(configPath());
-    if (!f && preferencesMissing(configPath())) {
-      f.clear();
-      f.open(WETYPE_DEFAULT_SETTINGS);
-    }
-    std::string bytes(16385, '\0');
-    f.read(bytes.data(), bytes.size());
-    bytes.resize(f.gcount());
-    auto j = bytes.size() > 16384 ? wire::Json{} : wire::parse(bytes);
-    auto boolSetting = [&](const char *name, bool fallback) {
-      auto *value = wire::get(j.get(), name);
-      return value ? bool(json_object_get_boolean(value)) : fallback;
-    };
     reloadLocalDictionary();
-    pageSize_ = std::clamp(int(wire::number(j.get(), "page_size", 5)), 3, 9);
-    vertical_ = json_object_get_boolean(wire::get(j.get(), "vertical"));
-    const bool previousPunctuation = chinesePunctuation_;
-    const bool remember = boolSetting("remember_punctuation", false);
-    auto *punctuation = wire::get(j.get(), "chinese_punctuation");
-    chinesePunctuation_ = !punctuation || json_object_get_boolean(punctuation);
-    if (previousPunctuation != chinesePunctuation_ ||
+    auto j = wetype::preferences::read();
+    if (!j) {
+      j = wire::object();
+      wire::put(j.get(), "standalone", true);
+      wire::put(j.get(), "auto_update", false);
+    }
+    const bool chinese = *config_.input->chinesePunctuation;
+    const bool remember = *config_.input->rememberPunctuation;
+    wetype_config::loadPreferences(config_, j.get());
+    if (chinese != *config_.input->chinesePunctuation ||
         remember != *config_.input->rememberPunctuation)
       resetPunctuationOverrides();
-    auto *slash = wire::get(j.get(), "slash_punctuation");
-    slashPunctuation_ = !slash || json_object_get_boolean(slash);
-    auto *symbolChange = wire::get(j.get(), "symbol_auto_change");
-    symbolAutoChange_ = !symbolChange || json_object_get_boolean(symbolChange);
     punctuationMappings_.fill({});
     if (auto *mappings = wire::get(j.get(), "punctuation_overrides");
         mappings && json_object_is_type(mappings, json_type_object)) {
@@ -1961,392 +1896,21 @@ class WeType : public InputMethodEngineV2 {
           punctuationMappings_[index] = text;
       }
     }
-    if (j && json_object_is_type(j.get(), json_type_object))
-      json_object_object_del(j.get(), "punctuation_overrides");
-    clipboardEnabled_ =
-        json_object_get_boolean(wire::get(j.get(), "clipboard_enabled"));
-    networkEnabled_ =
-        !json_object_get_boolean(wire::get(j.get(), "standalone"));
-    auto *input = config_.input.mutableValue();
-    input->cloudCandidates.setValue(boolSetting("cloud_candidates", true));
-    auto mode = wire::str(j.get(), "input_mode");
-    input->mode.setValue((mode == "wubi" ||
-                         (mode.empty() && wire::number(j.get(), "keyboard") == 5))
-                            ? wetype_config::InputMode::Wubi
-                         : mode == "double_pinyin"
-                             ? wetype_config::InputMode::DoublePinyin
-                             : wetype_config::InputMode::Pinyin);
-    input->wubi.setValue(static_cast<wetype_config::WubiScheme>(
-        std::clamp(int(wire::number(j.get(), "wubi_solution", 0)), 0, 2)));
-    input->wubiPinyin.setValue(boolSetting("wubi_pinyin", false));
-    input->wubiUniqueCommit.setValue(boolSetting("wubi_unique_commit", false));
-    input->wubiNextCommit.setValue(boolSetting("wubi_next_commit", false));
-    input->wubiWildcardComment.setValue(
-        boolSetting("wubi_wildcard_comment", false));
-    input->doublePinyin.setValue(
-        static_cast<wetype_config::DoublePinyinScheme>(std::clamp(
-            int(wire::number(j.get(), "double_pinyin_scheme", 0)), 0, 6)));
-    input->smartInput.setValue(
-        !wire::get(j.get(), "smart_input") ||
-        json_object_get_boolean(wire::get(j.get(), "smart_input")));
-    input->englishCompletion.setValue(boolSetting("english_completion", false));
-    input->englishEnterCommit.setValue(
-        boolSetting("english_enter_commit", false));
-    input->emojiRecommend.setValue(
-        !wire::get(j.get(), "emoji_recommend") ||
-        json_object_get_boolean(wire::get(j.get(), "emoji_recommend")));
-    input->wechatEmoji.setValue(boolSetting("wechat_emoji", true));
-    input->normalEmoji.setValue(boolSetting("normal_emoji", true));
-    input->kaomoji.setValue(boolSetting("kaomoji", true));
-    input->largeEmoji.setValue(boolSetting("large_emoji", true));
-    input->symbolEmoji.setValue(boolSetting("symbol_emoji", true));
-    input->slashPunctuation.setValue(slashPunctuation_);
-    input->decimalBeforeSpace.setValue(boolSetting("decimal_before_space", false));
-    input->symbolAutoChange.setValue(
-        !wire::get(j.get(), "symbol_auto_change") ||
-        json_object_get_boolean(wire::get(j.get(), "symbol_auto_change")));
-    input->symbolAutoPair.setValue(
-        !wire::get(j.get(), "symbol_auto_pair") ||
-        json_object_get_boolean(wire::get(j.get(), "symbol_auto_pair")));
-    input->addressDigitCandidates.setValue(
-        boolSetting("address_digit_candidates", true));
-    input->standalone.setValue(!networkEnabled_);
-    input->chinesePunctuation.setValue(chinesePunctuation_);
-    input->rememberPunctuation.setValue(remember);
-    input->defaultLanguage.setValue(
-        wire::str(j.get(), "default_language") == "english"
-            ? wetype_config::DefaultLanguage::English
-            : wetype_config::DefaultLanguage::Chinese);
-    input->fuzzyNl.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_nl")));
-    input->fuzzyRl.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_rl")));
-    input->fuzzyHf.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_hf")));
-    input->fuzzyGk.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_gk")));
-    input->fuzzyAnAng.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_an_ang")));
-    input->fuzzyIanIang.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_ian_iang")));
-    input->fuzzyUanUang.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_uan_uang")));
-    input->fuzzyCCh.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_c_ch")));
-    input->fuzzySSh.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_s_sh")));
-    input->fuzzyZZh.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_z_zh")));
-    input->fuzzyHuiFei.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_hui_fei")));
-    input->fuzzyEnEng.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_en_eng")));
-    input->fuzzyInIng.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_in_ing")));
-    input->fuzzyOnOng.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_on_ong")));
-    input->fuzzyHuangWang.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_huang_wang")));
-    input->fuzzyUnOng.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_un_ong")));
-    input->fuzzyUnIong.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_un_iong")));
-    input->fuzzyAnAi.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_an_ai")));
-    input->fuzzyEngOng.setValue(
-        json_object_get_boolean(wire::get(j.get(), "fuzzy_eng_ong")));
-    auto *phrases = config_.phrases.mutableValue();
-    phrases->clipboard.setValue(clipboardEnabled_);
-    auto *appearance = config_.appearance.mutableValue();
-    appearance->pageSize.setValue(pageSize_);
-    appearance->candidateSize.setValue(
-        std::clamp(int(wire::number(j.get(), "candidate_size", 13)), 10, 18));
-    appearance->vertical.setValue(vertical_);
-    appearance->autoSpace.setValue(boolSetting("auto_space", false));
-    appearance->autoSpaceEnglish.setValue(
-        boolSetting("auto_space_english", true));
-    appearance->autoSpaceDigit.setValue(boolSetting("auto_space_digit", true));
-    appearance->preeditPosition.setValue(
-        wire::str(j.get(), "preedit_position") == "candidate"
-            ? wetype_config::PreeditPosition::Candidate
-            : wetype_config::PreeditPosition::Client);
-    appearance->labelStyle.setValue(
-        wire::str(j.get(), "candidate_label_style") == "fcitx"
-            ? wetype_config::CandidateLabelStyle::Fcitx
-            : wetype_config::CandidateLabelStyle::WeType);
-    appearance->theme.setValue(static_cast<wetype_config::ThemeMode>(
-        std::clamp(int(wire::number(j.get(), "theme_mode", 0)), 0, 2)));
-    auto *devices = config_.devices.mutableValue();
-    devices->clipboardSync.setValue(
-        json_object_get_boolean(wire::get(j.get(), "device_clipboard_sync")));
-    devices->dictionarySync.setValue(
-        json_object_get_boolean(wire::get(j.get(), "device_dictionary_sync")));
-    devices->phraseSync.setValue(
-        json_object_get_boolean(wire::get(j.get(), "device_phrase_sync")));
-    auto *voice = config_.voice.mutableValue();
-    voice->launchShortcut.setValue(boolSetting("voice_launch_shortcut", true));
-    voice->holdShortcut.setValue(boolSetting("voice_hold_shortcut", true));
-    voice->smartPolish.setValue(boolSetting("voice_smart_polish", true));
-    voice->copyToClipboard.setValue(
-        boolSetting("voice_copy_to_clipboard", true));
-    voice->showPanel.setValue(boolSetting("voice_show_panel", true));
-    voice->showOverlay.setValue(boolSetting("voice_show_overlay", false));
-    voice->inlinePreedit.setValue(boolSetting("voice_inline_preedit", true));
-    auto stringSetting = [&](const char *name, const char *fallback) {
-      auto value = wire::str(j.get(), name);
-      return value.empty() ? std::string(fallback) : value;
-    };
-    auto voiceKeys = [&](const char *name, const char *fallback) {
-      auto keys = Key::keyListFromString(wire::get(j.get(), name)
-                                           ? wire::str(j.get(), name)
-                                           : std::string(fallback));
-      for (auto &key : keys)
-        key = key.normalize();
-      return keys;
-    };
-    voice->launchKey.setValue(voiceKeys("voice_launch_key", "Control+Super+Shift_L"));
-    voice->holdKey.setValue(voiceKeys("voice_hold_key", "Control+Super_L"));
-    voice->provider.setValue(wire::str(j.get(), "voice_provider") == "local" ? wetype_config::VoiceProviderMode::Local : wetype_config::VoiceProviderMode::Original);
-    voice->localModel.setValue(wire::str(j.get(), "local_voice_model", "wetype"));
-    voice->microphone.setValue(stringSetting("voice_microphone", "自动检测"));
-    const auto voicePunctuation =
-        stringSetting("voice_punctuation", "智能标点");
-    voice->punctuation.setValue(
-        voicePunctuation == "添加完整标点"
-            ? wetype_config::VoicePunctuationMode::Full
-        : voicePunctuation == "句末不加句号"
-            ? wetype_config::VoicePunctuationMode::NoPeriod
-        : voicePunctuation == "空格替换标点"
-            ? wetype_config::VoicePunctuationMode::Spaces
-            : wetype_config::VoicePunctuationMode::Smart);
-    auto *shortcuts = config_.shortcuts.mutableValue();
-    shortcuts->shiftSwitch.setValue(boolSetting("shift_switch", true));
-    shortcuts->ctrlSwitch.setValue(boolSetting("ctrl_switch", false));
-    shortcuts->aiAssistant.setValue(boolSetting("ai_assistant", true));
-    shortcuts->vMode.setValue(boolSetting("v_mode", true));
-    shortcuts->halfFull.setValue(boolSetting("half_full_switch", false));
-    shortcuts->punctuationSwitch.setValue(
-        boolSetting("punctuation_switch", true));
-    shortcuts->traditionalSwitch.setValue(
-        boolSetting("traditional_switch", false));
-    shortcuts->pageMinusEqual.setValue(boolSetting("page_minus_equal", true));
-    shortcuts->pageBrackets.setValue(boolSetting("page_brackets", true));
-    shortcuts->candidateEdgeCharacter.setValue(
-        boolSetting("candidate_edge_character", false));
-    shortcuts->pageCommaPeriod.setValue(
-        boolSetting("page_comma_period", false));
-    shortcuts->pageShiftTab.setValue(boolSetting("page_shift_tab", false));
-    shortcuts->selectSemicolonQuote.setValue(
-        boolSetting("select_semicolon_quote", false));
-    shortcuts->selectCtrl.setValue(boolSetting("select_ctrl", false));
-    auto loadKeys = [&](auto &option, const char *name) {
-      auto *value = wire::get(j.get(), name);
-      if (value && json_object_is_type(value, json_type_string))
-        option.setValue(Key::keyListFromString(wire::str(j.get(), name)));
-      else
-        option.reset();
-      auto keys = *option;
-      for (auto &key : keys)
-        key = key.normalize();
-      option.setValue(std::move(keys));
-    };
-    loadKeys(shortcuts->languageSwitchKeys, "language_switch_keys");
-    loadKeys(shortcuts->aiAssistantKeys, "ai_assistant_keys");
-    loadKeys(shortcuts->vModeKeys, "v_mode_keys");
-    loadKeys(shortcuts->halfFullKeys, "half_full_keys");
-    loadKeys(shortcuts->punctuationSwitchKeys, "punctuation_switch_keys");
-    loadKeys(shortcuts->traditionalSwitchKeys, "traditional_switch_keys");
-    loadKeys(shortcuts->previousPageKeys, "previous_page_keys");
-    loadKeys(shortcuts->nextPageKeys, "next_page_keys");
-    loadKeys(shortcuts->secondCandidateKeys, "second_candidate_keys");
-    loadKeys(shortcuts->thirdCandidateKeys, "third_candidate_keys");
-    config_.update.mutableValue()->autoUpdate.setValue(
-        boolSetting("auto_update", true));
+    json_object_object_del(j.get(), "punctuation_overrides");
     for (const char *key : {"page_size", "vertical", "preedit_position",
                             "candidate_label_style", "candidate_size",
                             "theme_mode", "chinese_punctuation",
                             "remember_punctuation", "voice_provider",
                             "local_voice_model", "voice_show_panel",
                             "voice_inline_preedit", "voice_show_overlay"})
-      if (j && json_object_is_type(j.get(), json_type_object))
-        json_object_object_del(j.get(), key);
+      json_object_object_del(j.get(), key);
     engineSettings_ = std::move(j);
     enforceBuildFeatures();
-  }
-  void saveNativeConfig() {
-    const auto path = configPath();
-    const auto readPath = preferencesMissing(path)
-                              ? std::filesystem::path(WETYPE_DEFAULT_SETTINGS)
-                              : path;
-    std::ifstream oldFile(readPath);
-    std::string oldBytes((std::istreambuf_iterator<char>(oldFile)), {});
-    auto json = wire::parse(oldBytes);
-    if (!json || !json_object_is_type(json.get(), json_type_object))
-      json = wire::object();
-    const auto &input = *config_.input;
-    auto mode = *input.mode == wetype_config::InputMode::Wubi ? "wubi"
-                : *input.mode == wetype_config::InputMode::DoublePinyin
-                    ? "double_pinyin"
-                    : "pinyin";
-    wire::put(json.get(), "input_mode", std::string(mode));
-    wire::put(json.get(), "keyboard",
-              int64_t(*input.mode == wetype_config::InputMode::Wubi ? 5 : 0));
-    wire::put(json.get(), "wubi_solution", int64_t(*input.wubi));
-    wire::put(json.get(), "wubi_pinyin", bool(*input.wubiPinyin));
-    wire::put(json.get(), "wubi_unique_commit", bool(*input.wubiUniqueCommit));
-    wire::put(json.get(), "wubi_next_commit", bool(*input.wubiNextCommit));
-    wire::put(json.get(), "wubi_wildcard_comment",
-              bool(*input.wubiWildcardComment));
-    wire::put(json.get(), "double_pinyin_scheme", int64_t(*input.doublePinyin));
-    wire::put(json.get(), "smart_input", bool(*input.smartInput));
-    wire::put(json.get(), "english_completion", bool(*input.englishCompletion));
-    wire::put(json.get(), "english_enter_commit",
-              bool(*input.englishEnterCommit));
-    wire::put(json.get(), "emoji_recommend", bool(*input.emojiRecommend));
-    wire::put(json.get(), "wechat_emoji", bool(*input.wechatEmoji));
-    wire::put(json.get(), "normal_emoji", bool(*input.normalEmoji));
-    wire::put(json.get(), "kaomoji", bool(*input.kaomoji));
-    wire::put(json.get(), "large_emoji", bool(*input.largeEmoji));
-    wire::put(json.get(), "symbol_emoji", bool(*input.symbolEmoji));
-    wire::put(json.get(), "chinese_punctuation", bool(*input.chinesePunctuation));
-    wire::put(json.get(), "remember_punctuation", bool(*input.rememberPunctuation));
-    wire::put(json.get(), "slash_punctuation", bool(*input.slashPunctuation));
-    wire::put(json.get(), "symbol_auto_change", bool(*input.symbolAutoChange));
-    wire::put(json.get(), "decimal_before_space", bool(*input.decimalBeforeSpace));
-    wire::put(json.get(), "symbol_auto_pair", bool(*input.symbolAutoPair));
-    wire::put(json.get(), "address_digit_candidates",
-              bool(*input.addressDigitCandidates));
-    wire::put(json.get(), "cloud_candidates", bool(*input.cloudCandidates));
-    wire::put(json.get(), "standalone", bool(*input.standalone));
-    wire::put(json.get(), "default_language",
-              std::string(*input.defaultLanguage ==
-                                  wetype_config::DefaultLanguage::English
-                              ? "english"
-                              : "chinese"));
-    wire::put(json.get(), "fuzzy_nl", bool(*input.fuzzyNl));
-    wire::put(json.get(), "fuzzy_rl", bool(*input.fuzzyRl));
-    wire::put(json.get(), "fuzzy_hf", bool(*input.fuzzyHf));
-    wire::put(json.get(), "fuzzy_gk", bool(*input.fuzzyGk));
-    wire::put(json.get(), "fuzzy_an_ang", bool(*input.fuzzyAnAng));
-    wire::put(json.get(), "fuzzy_ian_iang", bool(*input.fuzzyIanIang));
-    wire::put(json.get(), "fuzzy_uan_uang", bool(*input.fuzzyUanUang));
-    wire::put(json.get(), "fuzzy_c_ch", bool(*input.fuzzyCCh));
-    wire::put(json.get(), "fuzzy_s_sh", bool(*input.fuzzySSh));
-    wire::put(json.get(), "fuzzy_z_zh", bool(*input.fuzzyZZh));
-    wire::put(json.get(), "fuzzy_hui_fei", bool(*input.fuzzyHuiFei));
-    wire::put(json.get(), "fuzzy_en_eng", bool(*input.fuzzyEnEng));
-    wire::put(json.get(), "fuzzy_in_ing", bool(*input.fuzzyInIng));
-    wire::put(json.get(), "fuzzy_on_ong", bool(*input.fuzzyOnOng));
-    wire::put(json.get(), "fuzzy_huang_wang", bool(*input.fuzzyHuangWang));
-    wire::put(json.get(), "fuzzy_un_ong", bool(*input.fuzzyUnOng));
-    wire::put(json.get(), "fuzzy_un_iong", bool(*input.fuzzyUnIong));
-    wire::put(json.get(), "fuzzy_an_ai", bool(*input.fuzzyAnAi));
-    wire::put(json.get(), "fuzzy_eng_ong", bool(*input.fuzzyEngOng));
-    const auto &appearance = *config_.appearance;
-    wire::put(json.get(), "page_size", int64_t(*appearance.pageSize));
-    wire::put(json.get(), "vertical", bool(*appearance.vertical));
-    wire::put(json.get(), "auto_space", bool(*appearance.autoSpace));
-    wire::put(json.get(), "auto_space_english",
-              bool(*appearance.autoSpaceEnglish));
-    wire::put(json.get(), "auto_space_digit", bool(*appearance.autoSpaceDigit));
-    wire::put(json.get(), "preedit_position",
-              std::string(*appearance.preeditPosition ==
-                                  wetype_config::PreeditPosition::Candidate
-                              ? "candidate"
-                              : "client"));
-    wire::put(json.get(), "candidate_label_style",
-              std::string(*appearance.labelStyle ==
-                                  wetype_config::CandidateLabelStyle::Fcitx
-                              ? "fcitx"
-                              : "wetype"));
-    if (WETYPE_ENABLE_THEME) {
-      wire::put(json.get(), "candidate_size", int64_t(*appearance.candidateSize));
-      wire::put(json.get(), "theme_mode", int64_t(*appearance.theme));
-    }
-    wire::put(json.get(), "clipboard_enabled",
-              bool(config_.phrases->clipboard.value()));
-    const auto &devices = *config_.devices;
-    wire::put(json.get(), "device_clipboard_sync",
-              bool(*devices.clipboardSync));
-    wire::put(json.get(), "device_dictionary_sync",
-              bool(*devices.dictionarySync));
-    wire::put(json.get(), "device_phrase_sync", bool(*devices.phraseSync));
-#if WETYPE_ENABLE_VOICE
-    const auto &voice = *config_.voice;
-    wire::put(json.get(), "voice_provider", std::string(*voice.provider == wetype_config::VoiceProviderMode::Local ? "local" : "original"));
-    wire::put(json.get(), "local_voice_model", *voice.localModel);
-    wire::put(json.get(), "voice_launch_shortcut", bool(*voice.launchShortcut));
-    wire::put(json.get(), "voice_hold_shortcut", bool(*voice.holdShortcut));
-    wire::put(json.get(), "voice_smart_polish", bool(*voice.smartPolish));
-    wire::put(json.get(), "voice_copy_to_clipboard",
-              bool(*voice.copyToClipboard));
-    wire::put(json.get(), "voice_show_panel", bool(*voice.showPanel));
-    wire::put(json.get(), "voice_show_overlay", bool(*voice.showOverlay));
-    wire::put(json.get(), "voice_inline_preedit", bool(*voice.inlinePreedit));
-    wire::put(json.get(), "voice_launch_key",
-              Key::keyListToString(*voice.launchKey));
-    wire::put(json.get(), "voice_hold_key",
-              Key::keyListToString(*voice.holdKey));
-    wire::put(json.get(), "voice_microphone", *voice.microphone);
-    const char *punctuation =
-        *voice.punctuation == wetype_config::VoicePunctuationMode::Full
-            ? "添加完整标点"
-        : *voice.punctuation == wetype_config::VoicePunctuationMode::NoPeriod
-            ? "句末不加句号"
-        : *voice.punctuation == wetype_config::VoicePunctuationMode::Spaces
-            ? "空格替换标点"
-            : "智能标点";
-    wire::put(json.get(), "voice_punctuation", std::string(punctuation));
-#endif
-    const auto &shortcuts = *config_.shortcuts;
-    wire::put(json.get(), "shift_switch", bool(*shortcuts.shiftSwitch));
-    wire::put(json.get(), "ctrl_switch", bool(*shortcuts.ctrlSwitch));
-#if WETYPE_ENABLE_AI
-    wire::put(json.get(), "ai_assistant", bool(*shortcuts.aiAssistant));
-#endif
-    wire::put(json.get(), "v_mode", bool(*shortcuts.vMode));
-    wire::put(json.get(), "half_full_switch", bool(*shortcuts.halfFull));
-    wire::put(json.get(), "punctuation_switch",
-              bool(*shortcuts.punctuationSwitch));
-    wire::put(json.get(), "traditional_switch",
-              bool(*shortcuts.traditionalSwitch));
-    wire::put(json.get(), "page_minus_equal", bool(*shortcuts.pageMinusEqual));
-    wire::put(json.get(), "page_brackets", bool(*shortcuts.pageBrackets));
-    wire::put(json.get(), "candidate_edge_character",
-              bool(*shortcuts.candidateEdgeCharacter));
-    wire::put(json.get(), "page_comma_period",
-              bool(*shortcuts.pageCommaPeriod));
-    wire::put(json.get(), "page_shift_tab", bool(*shortcuts.pageShiftTab));
-    wire::put(json.get(), "select_semicolon_quote",
-              bool(*shortcuts.selectSemicolonQuote));
-    wire::put(json.get(), "select_ctrl", bool(*shortcuts.selectCtrl));
-    auto saveKeys = [&](const char *name, const auto &option) {
-      wire::put(json.get(), name, Key::keyListToString(*option));
-    };
-    saveKeys("language_switch_keys", shortcuts.languageSwitchKeys);
-#if WETYPE_ENABLE_AI
-    saveKeys("ai_assistant_keys", shortcuts.aiAssistantKeys);
-#endif
-    saveKeys("v_mode_keys", shortcuts.vModeKeys);
-    saveKeys("half_full_keys", shortcuts.halfFullKeys);
-    saveKeys("punctuation_switch_keys", shortcuts.punctuationSwitchKeys);
-    saveKeys("traditional_switch_keys", shortcuts.traditionalSwitchKeys);
-    saveKeys("previous_page_keys", shortcuts.previousPageKeys);
-    saveKeys("next_page_keys", shortcuts.nextPageKeys);
-    saveKeys("second_candidate_keys", shortcuts.secondCandidateKeys);
-    saveKeys("third_candidate_keys", shortcuts.thirdCandidateKeys);
-    wire::put(json.get(), "auto_update", bool(*config_.update->autoUpdate));
-    storeSettings(json.get());
-    reloadSettings();
   }
   void applyAppearance(bool themeChanged, bool sizeChanged) {
     if (!WETYPE_ENABLE_THEME || (!themeChanged && !sizeChanged))
       return;
-    const char *configHome = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
-    std::filesystem::path path =
-        configHome ? configHome
-                   : std::filesystem::path(home ? home : "") / ".config";
-    path /= "fcitx5/conf/classicui.conf";
+    const auto path = wetype::preferences::path().parent_path() / "conf/classicui.conf";
     std::error_code error;
     std::filesystem::create_directories(path.parent_path(), error);
     if (error)
@@ -2418,7 +1982,7 @@ class WeType : public InputMethodEngineV2 {
     if (error)
       return;
     chmod(directory.c_str(), 0700);
-    if (clipboardEnabled_) {
+    if (*config_.phrases->clipboard) {
       auto path = directory / "clipboard-history.json";
       std::vector<std::string> entries{value};
       std::ifstream input(path);
@@ -2511,7 +2075,7 @@ class WeType : public InputMethodEngineV2 {
     return delivered;
   }
   bool voiceAvailable() const {
-    return networkEnabled_ || *config_.voice->provider == wetype_config::VoiceProviderMode::Local;
+    return networkEnabled() || *config_.voice->provider == wetype_config::VoiceProviderMode::Local;
   }
   void primeVoice() {
     if (!WETYPE_ENABLE_VOICE)
@@ -2744,7 +2308,7 @@ class WeType : public InputMethodEngineV2 {
   }
   int candidatePreviewColumns() const {
     // In a horizontal list several previews share the width of one row.
-    return vertical_ ? 64 : std::clamp(160 / pageSize_, 18, 40);
+    return *config_.appearance->vertical ? 64 : std::clamp(160 / pageSize(), 18, 40);
   }
   std::unique_ptr<CommonCandidateList> newCandidateList(InputContext *ic, bool hasTools) {
     if (hasTools && candidateActionsSupported_ && usesDesktopKimpanel(ic))
@@ -2753,28 +2317,28 @@ class WeType : public InputMethodEngineV2 {
   }
   void updateVMenu(InputContext *ic, State *s) {
     auto list = newCandidateList(ic, s->vMenu == VMenu::Main);
-    list->setPageSize(pageSize_);
+    list->setPageSize(pageSize());
     list->setCursorPositionAfterPaging(CursorPositionAfterPaging::ResetToFirst);
     const bool nativeLabels = *config_.appearance->labelStyle ==
                               wetype_config::CandidateLabelStyle::Fcitx;
     list->setSelectionKey(nativeLabels && s->vMenu != VMenu::Main
                               ? Key::keyListFromString("1 2 3 4 5 6 7 8 9")
                               : KeyList{});
-    list->setLayoutHint(vertical_ ? CandidateLayoutHint::Vertical
+    list->setLayoutHint(*config_.appearance->vertical ? CandidateLayoutHint::Vertical
                                   : CandidateLayoutHint::Horizontal);
     const int previewColumns = candidatePreviewColumns();
     for (size_t i = 0; i < std::min<size_t>(s->vMenuEntries.size(), 5000);
          ++i) {
       auto display = candidatePreview(s->vMenuEntries[i].first, previewColumns);
       if (!nativeLabels && s->vMenu != VMenu::Main)
-        display = std::to_string(i % pageSize_ + 1) + display;
+        display = std::to_string(i % pageSize() + 1) + display;
       list->append<VMenuWord>(this, std::move(display), i, s->vMenuGeneration,
                               s->epoch, s->id,
                               s->vMenu == VMenu::Main ? kVTools[i].second : nullptr);
     }
     if (list->totalSize()) {
       s->candidateCursor = std::clamp(s->candidateCursor, 0, list->totalSize() - 1);
-      s->candidatePage = s->candidateCursor / pageSize_;
+      s->candidatePage = s->candidateCursor / pageSize();
       list->setPage(s->candidatePage);
       list->setGlobalCursorIndex(s->candidateCursor);
     }
@@ -3139,7 +2703,7 @@ class WeType : public InputMethodEngineV2 {
       cancelVMode(ic, "toolbar process exited");
   }
   bool englishPunctuation(const State *s) const {
-    return s->englishPunctuation.value_or(!chinesePunctuation_);
+    return s->englishPunctuation.value_or(!*config_.input->chinesePunctuation);
   }
   State *state(InputContext *ic) {
     auto *s = ic->propertyFor(&factory_);
@@ -3211,7 +2775,7 @@ class WeType : public InputMethodEngineV2 {
     const int target = std::clamp(std::max(list.globalCursorIndex(), 0) +
                                       (next ? 1 : -1),
                                   0, list.totalSize() - 1);
-    list.setPage(target / pageSize_);
+    list.setPage(target / pageSize());
     list.setGlobalCursorIndex(target);
   }
   void updateEnglishCandidates(InputContext *ic, State *s) {
@@ -3221,28 +2785,28 @@ class WeType : public InputMethodEngineV2 {
       return;
     }
     const auto &prefix = s->englishWord;
-    auto words = englishDictionary().complete(prefix, size_t(pageSize_));
+    auto words = englishDictionary().complete(prefix, size_t(pageSize()));
     if (words.empty()) {
       if (auto *spell = spellAddon())
-        words = spell->call<ISpell::hint>("en", prefix, size_t(2 * pageSize_));
+        words = spell->call<ISpell::hint>("en", prefix, size_t(2 * pageSize()));
     }
     if (words.size() == 1 && words.front() == prefix) {
       ic->inputPanel().setCandidateList(nullptr);
       return;
     }
     auto list = std::make_unique<CommonCandidateList>();
-    list->setPageSize(pageSize_);
+    list->setPageSize(pageSize());
     // Display plain indices independently of the selection shortcut.
     list->setSelectionKey(Key::keyListFromString("1 2 3 4 5 6 7 8 9"));
     list->setCursorIncludeUnselected(false);
     list->setCursorPositionAfterPaging(CursorPositionAfterPaging::ResetToFirst);
-    list->setLayoutHint(vertical_ ? CandidateLayoutHint::Vertical
+    list->setLayoutHint(*config_.appearance->vertical ? CandidateLayoutHint::Vertical
                                   : CandidateLayoutHint::Horizontal);
     for (auto &word : words) {
       if (word.compare(0, prefix.size(), prefix))
         continue;
       list->append<EnglishCompletionWord>(this, std::move(word));
-      if (list->totalSize() == pageSize_)
+      if (list->totalSize() == pageSize())
         break;
     }
     if (list->totalSize()) {
@@ -3635,10 +3199,10 @@ class WeType : public InputMethodEngineV2 {
             !ic->capabilityFlags().test(CapabilityFlag::Password))
           send(ic, "open");
     }
-    if (runtimeConfigApply_ && networkEnabled_)
+    if (runtimeConfigApply_ && networkEnabled())
       applyDeviceFunctions();
     runtimeConfigApply_ = false;
-    if (networkEnabled_)
+    if (networkEnabled())
       startSync();
     auto keys = std::move(maintenanceKeys_);
     maintenanceKeys_.clear();
@@ -3883,56 +3447,8 @@ class WeType : public InputMethodEngineV2 {
     wire::put(json.get(), "before", op == std::string("predict") ? key : "");
     wire::put(json.get(), "chinese_punctuation", int64_t(!englishPunctuation(s)));
     const auto &inputConfig = *config_.input;
-    wire::put(json.get(), "cloud_candidates", bool(*inputConfig.cloudCandidates));
-    wire::put(json.get(), "keyboard",
-              int64_t(*inputConfig.mode == wetype_config::InputMode::Wubi ? 5 : 0));
-    static const int doubleSchemes[] = {5, 1, 2, 3, 4, 6, 7};
-    wire::put(
-        json.get(), "double_scheme",
-        int64_t(*inputConfig.mode == wetype_config::InputMode::DoublePinyin
-                    ? doubleSchemes[int(*inputConfig.doublePinyin)]
-                    : 0));
-    wire::put(json.get(), "wubi_solution", int64_t(*inputConfig.wubi));
-    wire::put(json.get(), "wubi_pinyin", bool(*inputConfig.wubiPinyin));
-    wire::put(json.get(), "wubi_unique_commit",
-              bool(*inputConfig.wubiUniqueCommit));
-    wire::put(json.get(), "wubi_next_commit",
-              bool(*inputConfig.wubiNextCommit));
-    wire::put(json.get(), "wubi_wildcard_comment",
-              bool(*inputConfig.wubiWildcardComment));
-    wire::put(json.get(), "smart_input", bool(*inputConfig.smartInput));
-    wire::put(json.get(), "emoji_recommend", bool(*inputConfig.emojiRecommend));
-    const bool wechat = wetype::WeChatEmoticons::isWeChat(ic->program());
-    wire::put(json.get(), "wechat_emoji",
-              bool(*inputConfig.wechatEmoji) && wechat);
-    wire::put(json.get(), "normal_emoji", bool(*inputConfig.normalEmoji));
-    wire::put(json.get(), "kaomoji", bool(*inputConfig.kaomoji));
-    wire::put(json.get(), "large_emoji",
-              bool(*inputConfig.largeEmoji) && wechat);
-    wire::put(json.get(), "symbol_emoji", bool(*inputConfig.symbolEmoji));
-    wire::put(json.get(), "v_mode",
-              bool(*config_.shortcuts->vMode) &&
-                  *inputConfig.mode != wetype_config::InputMode::Wubi);
-    wire::put(json.get(), "fuzzy_nl", bool(*inputConfig.fuzzyNl));
-    wire::put(json.get(), "fuzzy_rl", bool(*inputConfig.fuzzyRl));
-    wire::put(json.get(), "fuzzy_hf", bool(*inputConfig.fuzzyHf));
-    wire::put(json.get(), "fuzzy_gk", bool(*inputConfig.fuzzyGk));
-    wire::put(json.get(), "fuzzy_an_ang", bool(*inputConfig.fuzzyAnAng));
-    wire::put(json.get(), "fuzzy_ian_iang", bool(*inputConfig.fuzzyIanIang));
-    wire::put(json.get(), "fuzzy_uan_uang", bool(*inputConfig.fuzzyUanUang));
-    wire::put(json.get(), "fuzzy_c_ch", bool(*inputConfig.fuzzyCCh));
-    wire::put(json.get(), "fuzzy_s_sh", bool(*inputConfig.fuzzySSh));
-    wire::put(json.get(), "fuzzy_z_zh", bool(*inputConfig.fuzzyZZh));
-    wire::put(json.get(), "fuzzy_hui_fei", bool(*inputConfig.fuzzyHuiFei));
-    wire::put(json.get(), "fuzzy_en_eng", bool(*inputConfig.fuzzyEnEng));
-    wire::put(json.get(), "fuzzy_in_ing", bool(*inputConfig.fuzzyInIng));
-    wire::put(json.get(), "fuzzy_on_ong", bool(*inputConfig.fuzzyOnOng));
-    wire::put(json.get(), "fuzzy_huang_wang",
-              bool(*inputConfig.fuzzyHuangWang));
-    wire::put(json.get(), "fuzzy_un_ong", bool(*inputConfig.fuzzyUnOng));
-    wire::put(json.get(), "fuzzy_un_iong", bool(*inputConfig.fuzzyUnIong));
-    wire::put(json.get(), "fuzzy_an_ai", bool(*inputConfig.fuzzyAnAi));
-    wire::put(json.get(), "fuzzy_eng_ong", bool(*inputConfig.fuzzyEngOng));
+    wetype_config::engineOptions(json.get(), config_,
+        wetype::WeChatEmoticons::isWeChat(ic->program()));
     wire::put(json.get(), "traditional", int64_t(s->traditional));
     outbound_ += wire::dump(json.get()) + '\n';
     if (outbound_.size() > 262144) {
@@ -4115,7 +3631,7 @@ class WeType : public InputMethodEngineV2 {
       return {json_object_get_string(candidate), size_t(json_object_get_string_len(candidate))};
     });
     if (s->pendingCandidateRow >= 0) {
-      const int target = s->pendingCandidateRow * pageSize_;
+      const int target = s->pendingCandidateRow * pageSize();
       if (target < candidateDisplayCount(s)) {
         s->candidateCursor = target;
         s->candidatePage = s->pendingCandidateRow;
@@ -4159,8 +3675,8 @@ class WeType : public InputMethodEngineV2 {
                        vToolCount(s);
     // An incomplete row at a transport boundary will be completed by the
     // next batch. A short final row is shown only at the actual end.
-    return loaded >= pageSize_ && loaded < candidateDisplayTotal(s)
-               ? loaded - loaded % pageSize_ : loaded;
+    return loaded >= pageSize() && loaded < candidateDisplayTotal(s)
+               ? loaded - loaded % pageSize() : loaded;
   }
 
 #ifdef WETYPE_HAVE_KIMPANEL_DBUS
@@ -4197,31 +3713,31 @@ class WeType : public InputMethodEngineV2 {
                                         : s->local.displayCount(std::min(50, nativeCount)) + tools;
     if (s->candidateGrid) {
       s->candidateCursor = std::clamp(s->candidateCursor, 0, std::max(0, loaded - 1));
-      s->candidatePage = s->candidateCursor / pageSize_;
+      s->candidatePage = s->candidateCursor / pageSize();
     }
-    const int totalRows = loaded ? (loaded - 1) / pageSize_ + 1 : 0;
+    const int totalRows = loaded ? (loaded - 1) / pageSize() + 1 : 0;
     const int firstRow = std::clamp(s->candidatePage - candidateGridRows_ + 1,
                                     0, std::max(0, totalRows - candidateGridRows_));
-    s->candidateGridStart = s->candidateGrid ? firstRow * pageSize_ : 0;
+    s->candidateGridStart = s->candidateGrid ? firstRow * pageSize() : 0;
     const int end = s->candidateGrid
-                        ? std::min(loaded, s->candidateGridStart + candidateGridRows_ * pageSize_)
+                        ? std::min(loaded, s->candidateGridStart + candidateGridRows_ * pageSize())
                         : loaded;
-    list->setPageSize(s->candidateGrid ? candidateGridRows_ * pageSize_ : pageSize_);
+    list->setPageSize(s->candidateGrid ? candidateGridRows_ * pageSize() : pageSize());
     list->setCursorPositionAfterPaging(CursorPositionAfterPaging::ResetToFirst);
     const bool nativeLabels = *config_.appearance->labelStyle ==
                               wetype_config::CandidateLabelStyle::Fcitx;
     list->setSelectionKey(
         nativeLabels ? Key::keyListFromString("1 2 3 4 5 6 7 8 9") : KeyList{});
-    list->setLayoutHint(vertical_ ? CandidateLayoutHint::Vertical
+    list->setLayoutHint(*config_.appearance->vertical ? CandidateLayoutHint::Vertical
                                   : CandidateLayoutHint::Horizontal);
     if (s->candidateGrid) {
       const auto frame = (++candidateGridFrame_ & kCandidateGridFrameMask) << 4;
       list->setLayoutHint(static_cast<CandidateLayoutHint>(
-          kCandidateGridLayout | frame | uint32_t(pageSize_)));
+          kCandidateGridLayout | frame | uint32_t(pageSize())));
       std::vector<std::string> labels;
       for (int i = s->candidateGridStart; i < end; ++i) {
-        const auto digit = std::to_string(i % pageSize_ + 1);
-        labels.push_back(i / pageSize_ == s->candidatePage
+        const auto digit = std::to_string(i % pageSize() + 1);
+        labels.push_back(i / pageSize() == s->candidatePage
                              ? nativeLabels ? digit + ". " : digit
                              : " ");
       }
@@ -4234,7 +3750,7 @@ class WeType : public InputMethodEngineV2 {
       for (int slot = s->candidateGridStart; slot < end; ++slot) {
         std::string display =
             nativeLabels || s->candidateGrid ? std::string{}
-                : std::to_string(list->totalSize() % pageSize_ + 1);
+                : std::to_string(list->totalSize() % pageSize() + 1);
         if (slot >= toolsStart && slot < toolsStart + tools) {
           const auto &[name, action] = kVTools[slot - toolsStart];
           display += name;
@@ -4270,8 +3786,8 @@ class WeType : public InputMethodEngineV2 {
     } else if (list->totalSize()) {
       s->candidatePage =
           std::clamp(s->candidatePage, 0, std::max(0, list->totalPages() - 1));
-      const int pageBegin = s->candidatePage * pageSize_;
-      const int pageEnd = std::min(pageBegin + pageSize_, list->totalSize());
+      const int pageBegin = s->candidatePage * pageSize();
+      const int pageEnd = std::min(pageBegin + pageSize(), list->totalSize());
       s->candidateCursor = std::clamp(s->candidateCursor, pageBegin,
                                       std::max(pageBegin, pageEnd - 1));
       list->setPage(s->candidatePage);
@@ -4499,7 +4015,7 @@ public:
               focused |= s->active && ic->hasFocus() &&
                          !ic->capabilityFlags().test(CapabilityFlag::Password);
               pending |= s->active && s->seq > s->applied;
-              if (networkEnabled_ && *config_.input->cloudCandidates &&
+              if (networkEnabled() && *config_.input->cloudCandidates &&
                   !backendUpdates_ && ready_ && s->active && ic->hasFocus() &&
                   !s->preedit.empty() && s->seq == s->applied &&
                   time < s->cloudPollUntil &&
@@ -4568,7 +4084,17 @@ public:
     enforceBuildFeatures();
     const bool themeChanged = *config_.appearance->theme != oldTheme;
     const bool sizeChanged = *config_.appearance->candidateSize != oldSize;
-    saveNativeConfig();
+    auto changes = wetype_config::changedPreferences(before, config_);
+    using Result = wetype::preferences::Result;
+    const auto saved = wetype::preferences::update(changes.get());
+    if (saved != Result::Saved && saved != Result::Unchanged) {
+      config_ = before;
+      if (auto *ic = instance_->lastFocusedInputContext())
+        showModeInfo(instance_, ic, "偏好未保存，请检查文件大小、格式和写入权限");
+      return;
+    }
+    config_ = before;
+    reloadSettings();
     applyAppearance(themeChanged, sizeChanged);
     if (*before.voice->provider != *config_.voice->provider ||
         *before.voice->localModel != *config_.voice->localModel)
@@ -4581,7 +4107,7 @@ public:
       runtimeConfigApply_ = true;
       return;
     }
-    if (networkEnabled_) {
+    if (networkEnabled()) {
       applyDeviceFunctions();
       startSync();
     } else {
@@ -4612,7 +4138,7 @@ public:
     }
     cancelVoice();
     englishDictionary_.reset();
-    if (networkEnabled_)
+    if (networkEnabled())
       startSync();
     else
       stopSync();
@@ -4643,7 +4169,7 @@ public:
   }
   void activate(const InputMethodEntry &, InputContextEvent &e) override {
     reloadSettings();
-    if (networkEnabled_) {
+    if (networkEnabled()) {
       startSync();
     } else
       stopSync();
@@ -4918,7 +4444,7 @@ public:
   }
   bool selectByKey(InputContext *ic, int pageIndex = -1) {
     auto *s = state(ic);
-    if (pageIndex >= pageSize_)
+    if (pageIndex >= pageSize())
       return false;
     if (s->selectionPending)
       return true;
@@ -4935,7 +4461,7 @@ public:
       }
       const unsigned index =
           pageIndex < 0 ? unsigned(s->candidateCursor)
-                        : unsigned(s->candidatePage * pageSize_ + pageIndex);
+                        : unsigned(s->candidatePage * pageSize() + pageIndex);
       select(ic, index);
       return true;
     }
@@ -4946,7 +4472,7 @@ public:
         (!list || list->cursorIndex() <= 0))
       return send(ic, "raw");
     const int index = pageIndex < 0 && list ? std::max(list->cursorIndex(), 0)
-                      : s->candidateGrid ? s->candidatePage * pageSize_ -
+                      : s->candidateGrid ? s->candidatePage * pageSize() -
                                                 s->candidateGridStart + pageIndex
                                          : std::max(pageIndex, 0);
     if (list && index >= 0 && index < list->size()) {
@@ -5173,7 +4699,7 @@ public:
             (*config_.shortcuts->selectCtrl && bareModifier(key) &&
              (sym == FcitxKey_Control_L || sym == FcitxKey_Control_R)) ||
             (!s->english && vModeShortcut(key)) ||
-            (networkEnabled_ && *config_.shortcuts->aiAssistant && key.checkKeyList(*config_.shortcuts->aiAssistantKeys)) ||
+            (networkEnabled() && *config_.shortcuts->aiAssistant && key.checkKeyList(*config_.shortcuts->aiAssistantKeys)) ||
             (voiceAvailable() &&
              ((*config_.voice->launchShortcut && key.checkKeyList(*config_.voice->launchKey)) ||
               (*config_.voice->holdShortcut && key.checkKeyList(*config_.voice->holdKey))));
@@ -5194,7 +4720,7 @@ public:
       }
     }
     if (!s->numericPreview.empty() &&
-        (!symbolAutoChange_ || s->english || englishPunctuation(s) || s->fullWidth))
+        (!*config_.input->symbolAutoChange || s->english || englishPunctuation(s) || s->fullWidth))
       flushNumericPreview(ic, s);
     if (!s->numericPreview.empty() && !e.isRelease() && !key.isModifier()) {
       s->modifierCandidate = Key();
@@ -5234,7 +4760,7 @@ public:
                               ~uint32_t(KeyState::Shift);
     const bool nativeNumericKey =
         s->preedit.empty() && !s->english && !s->fullWidth &&
-        !englishPunctuation(s) && symbolAutoChange_ &&
+        !englishPunctuation(s) && *config_.input->symbolAutoChange &&
         Key::keySymToUnicode(e.rawKey().sym()) == scalar &&
         ((sym >= FcitxKey_0 && sym <= FcitxKey_9) ||
          (s->symbolAutoState == 3 &&
@@ -5500,14 +5026,14 @@ public:
         (!s->english && s->vMode && vModeKey) ||
         (!hasComposition &&
         ((!s->english && vModeKey) ||
-         (networkEnabled_ && *config_.shortcuts->aiAssistant &&
+         (networkEnabled() && *config_.shortcuts->aiAssistant &&
           key.checkKeyList(*config_.shortcuts->aiAssistantKeys))));
     if (commandModifiers && !idleShortcut &&
         !(hasComposition && compositionShortcutKey(key)))
       return;
     if (ic->capabilityFlags().test(CapabilityFlag::Password))
       return;
-    if (WETYPE_ENABLE_AI && networkEnabled_ && !s->vMode &&
+    if (WETYPE_ENABLE_AI && networkEnabled() && !s->vMode &&
         s->preedit.empty() && *config_.shortcuts->aiAssistant &&
         key.checkKeyList(*config_.shortcuts->aiAssistantKeys)) {
       const auto &surrounding = ic->surroundingText();
@@ -5606,7 +5132,7 @@ public:
       ++s->cursor;
       clearDisplayState(s);
       // New cores push asynchronous candidates; older ones retain polling.
-      if (networkEnabled_ && *config_.input->cloudCandidates &&
+      if (networkEnabled() && *config_.input->cloudCandidates &&
           !backendUpdates_ && character != '\'')
         s->cloudPollUntil = now(CLOCK_MONOTONIC) + 8000000;
       send(ic, "key", text);
@@ -5798,7 +5324,7 @@ public:
     const bool horizontalGridMovement = !commandModifiers &&
         (sym == FcitxKey_Left || sym == FcitxKey_Right);
     if (gridEligible && list &&
-        (s->candidateGrid || (pageDown && gridTotal > pageSize_)) &&
+        (s->candidateGrid || (pageDown && gridTotal > pageSize())) &&
         (nextRow || previousRow || horizontalGridMovement)) {
       if (deferUntilCandidates(s, e))
         return;
@@ -5806,24 +5332,24 @@ public:
       const int loaded = candidateDisplayCount(s);
       if (nextRow || previousRow) {
         const int row = std::max(0, s->candidatePage + (nextRow ? 1 : -1));
-        const int start = row * pageSize_;
+        const int start = row * pageSize();
         if (previousRow)
           s->pendingCandidateRow = -1;
         if (start < loaded) {
           s->pendingCandidateRow = -1;
-          s->candidateCursor = std::min(loaded - 1, start + s->candidateCursor % pageSize_);
+          s->candidateCursor = std::min(loaded - 1, start + s->candidateCursor % pageSize());
           s->candidatePage = row;
         } else if (start < gridTotal) {
           s->pendingCandidateRow = row;
         }
       } else {
-        const int first = s->candidatePage * pageSize_;
+        const int first = s->candidatePage * pageSize();
         s->candidateCursor = std::clamp(s->candidateCursor +
-            (sym == FcitxKey_Right ? 1 : -1), first, std::min(first + pageSize_, loaded) - 1);
+            (sym == FcitxKey_Right ? 1 : -1), first, std::min(first + pageSize(), loaded) - 1);
       }
       updateCandidates(ic, s);
       ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-      if (loaded - s->candidateCursor <= (candidateGridRows_ + 1) * pageSize_)
+      if (loaded - s->candidateCursor <= (candidateGridRows_ + 1) * pageSize())
         fetchMoreCandidates(ic, s);
       e.filterAndAccept();
       return;
@@ -6067,7 +5593,7 @@ public:
           context.before.back() > '9')
         s->symbolAutoState = 0;
     }
-    const bool autoChangeActive = symbolAutoChange_ && !composing &&
+    const bool autoChangeActive = *config_.input->symbolAutoChange && !composing &&
                                   !englishPunctuation(s) &&
                                   !s->fullWidth;
     if (autoChangeActive && sym == FcitxKey_space && s->symbolAutoState) {

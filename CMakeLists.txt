@@ -112,7 +112,7 @@ if(NOT WETYPE_LAYER_SHELL STREQUAL "OFF")
 endif()
 add_executable(fcitx5-wetypex-settings src/settings/main.cpp)
 target_link_libraries(fcitx5-wetypex-settings PRIVATE ${WETYPE_QT_PACKAGE}::Widgets ${WETYPE_QT_PACKAGE}::DBus ${WETYPE_QT_PACKAGE}::Network ${WETYPE_QT_PACKAGE}::Svg)
-target_link_libraries(fcitx5-wetypex-settings PRIVATE Fcitx5Qt${WETYPE_UI_QT_MAJOR}::WidgetsAddons Fcitx5::Utils)
+target_link_libraries(fcitx5-wetypex-settings PRIVATE PkgConfig::JSONC Fcitx5Qt${WETYPE_UI_QT_MAJOR}::WidgetsAddons Fcitx5::Utils)
 target_compile_definitions(fcitx5-wetypex-settings PRIVATE
   WETYPE_ACCOUNT_TOOL="${CMAKE_INSTALL_FULL_BINDIR}/fcitx5-wetypex-account"
   WETYPE_BACKEND="${CMAKE_INSTALL_FULL_BINDIR}/fcitx5-wetypex-backend"
@@ -387,6 +387,14 @@ endif()
 option(BUILD_TESTING "Build WeTypeX tests" OFF)
 if(BUILD_TESTING)
   enable_testing()
+  add_executable(test-preferences tools/test_preferences.cpp)
+  target_link_libraries(test-preferences PRIVATE PkgConfig::JSONC Fcitx5::Config Fcitx5::Utils
+    ${WETYPE_QT_PACKAGE}::Widgets ${WETYPE_QT_PACKAGE}::Network ${WETYPE_QT_PACKAGE}::DBus ${WETYPE_QT_PACKAGE}::Svg)
+  if(Fcitx5Core_VERSION VERSION_GREATER_EQUAL "5.1")
+    set_target_properties(test-preferences PROPERTIES CXX_STANDARD 20)
+  endif()
+  add_test(NAME preferences COMMAND test-preferences)
+  set_tests_properties(preferences PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 15)
   add_executable(test-address-composition tools/test_address_composition.cpp)
   target_include_directories(test-address-composition PRIVATE src/plugin)
   add_test(NAME address-composition COMMAND test-address-composition)

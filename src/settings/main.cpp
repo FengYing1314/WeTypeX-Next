@@ -2,6 +2,7 @@
 #include "../common/punctuation_override.hpp"
 #include "../common/qt_helpers.hpp"
 #include "original_windows.hpp"
+#include "preferences.hpp"
 #include <fcitxqtkeysequencewidget.h>
 #include "local_dictionary_editor.hpp"
 
@@ -51,20 +52,10 @@
 #include <tuple>
 
 using namespace original_ui;
+using namespace settings_ui;
 
 static QString configDir() {
-  return QStandardPaths::writableLocation(
-             QStandardPaths::GenericConfigLocation) +
-         "/fcitx5";
-}
-static QJsonObject readSettings() {
-  const QString current = configDir() + "/wetypex.json";
-  const QFileInfo info(current);
-  QFile file(!info.exists() && !info.isSymLink()
-                 ? QStringLiteral(WETYPE_DEFAULT_SETTINGS) : current);
-  if (!file.open(QIODevice::ReadOnly))
-    return {};
-  return QJsonDocument::fromJson(file.readAll()).object();
+  return QFile::decodeName(wetype::preferences::path().parent_path().c_str());
 }
 static QJsonObject readJsonObject(const QString &path) {
   QFile file(path);
@@ -101,31 +92,6 @@ static bool writeFile(const QString &name, const QByteArray &bytes) {
   QSaveFile file(name);
   return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() &&
          file.commit();
-}
-static bool writeSetting(const QString &key, const QJsonValue &value) {
-  auto settings = readSettings();
-  if ((key == "page_size" || key == "vertical" ||
-       key == "candidate_label_style" || key == "preedit_position" ||
-       key == "candidate_size" || key == "theme_mode" ||
-       key == "chinese_punctuation" || key == "remember_punctuation") &&
-      settings.value(key) == value)
-    return true;
-  settings[key] = value;
-  const auto bytes = QJsonDocument(settings).toJson(QJsonDocument::Compact);
-  if (bytes.size() > 16384) {
-    QMessageBox::warning(QApplication::activeWindow(), "设置未保存",
-                         "偏好内容超过 16 KiB，请减少大段配置内容后重试。");
-    return false;
-  }
-  if (!writeFile(configDir() + "/wetypex.json", bytes)) {
-    QMessageBox::warning(QApplication::activeWindow(), "设置未保存",
-                         "无法写入偏好文件，请检查配置目录的权限和可用空间。");
-    return false;
-  }
-  QDBusInterface controller("org.fcitx.Fcitx5", "/controller",
-                            "org.fcitx.Fcitx.Controller1");
-  controller.asyncCall("ReloadAddonConfig", "wetypex");
-  return true;
 }
 static void editPunctuationMappings(QWidget *owner) {
   QDialog dialog(owner);
@@ -177,7 +143,6 @@ static void editPunctuationMappings(QWidget *owner) {
       mappings.insert(it.key(), text);
     }
     if (!writeSetting("punctuation_overrides", mappings)) {
-      QMessageBox::warning(&dialog, "自定义中文标点", "无法保存标点设置。");
       return;
     }
     dialog.accept();
@@ -417,8 +382,7 @@ static Toggle *toggle(bool checked, bool implemented, const QString &key = {}) {
     control->setEnabled(false);
     control->setToolTip("原版执行路径适配中；当前保持原版默认值，只读");
   } else if (!key.isEmpty()) {
-    QObject::connect(control, &QAbstractButton::toggled,
-                     [key](bool value) { writeSetting(key, value); });
+    bindToggle(control, key);
   }
   return control;
 }
@@ -643,8 +607,7 @@ static QWidget *shortcutRow(const QString &title, bool checked,
   for (const auto &key : keys)
     layout->addWidget(keyCap(key));
   if (implemented && !setting.isEmpty())
-    QObject::connect(check, &QCheckBox::toggled,
-                     [setting](bool value) { writeSetting(setting, value); });
+    bindToggle(check, setting);
   return container;
 }
 static QStringList configuredKeyCaps(const QString &setting, const char *fallback) {
@@ -769,8 +732,6 @@ static QWidget *voiceShortcutRow(const QString &title, const QString &subtitle,
           QSignalBlocker block(other);
           other->setChecked(saved ? enabled : !enabled);
         }
-        if (!saved)
-          QMessageBox::warning(check->window(), "无法保存快捷键", "请检查输入法配置文件的写入权限。");
       });
   QObject::connect(defaults, &QPushButton::clicked, editor, [editor, fallback] {
     QList<fcitx::Key> keys;
@@ -792,8 +753,6 @@ static QWidget *voiceShortcutRow(const QString &title, const QString &subtitle,
           QSignalBlocker block(other);
           other->setKeySequence(saved ? keys : previous);
         }
-        if (!saved)
-          QMessageBox::warning(editor->window(), "无法保存快捷键", "请检查输入法配置文件的写入权限。");
       });
   return container;
 }
@@ -905,7 +864,6 @@ public:
       if (!writeSetting("local_voice_model", models_->currentData().toString())) {
         QSignalBlocker block(models_);
         models_->setCurrentIndex(models_->findData(selectedModel_));
-        message("无法切换模型", "请检查输入法配置文件的写入权限。", "知道了", false);
         return;
       }
       selectedModel_ = models_->currentData().toString();
@@ -1139,14 +1097,14 @@ static void runLanguageDialog(QWidget *owner) {
                                                                     : chinese)
       ->setChecked(true);
   layout->addWidget(rowsCard({radioRow(chinese), radioRow(english)}));
-  QObject::connect(chinese, &QRadioButton::toggled, [](bool checked) {
-    if (checked)
-      writeSetting("default_language", "chinese");
-  });
-  QObject::connect(english, &QRadioButton::toggled, [](bool checked) {
-    if (checked)
-      writeSetting("default_language", "english");
-  });
+  for (auto *button : {chinese, english}) {
+    QObject::connect(button, &QRadioButton::clicked, &dialog, [=] {
+      if (!writeSetting("default_language", button == english ? "english" : "chinese"))
+        (readSettings().value("default_language").toString() == "english" ? english
+                                                                          : chinese)
+            ->setChecked(true);
+    });
+  }
   auto *close = greenButton("完成");
   QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
   layout->addWidget(close, 0, Qt::AlignRight);
@@ -1311,18 +1269,17 @@ int main(int argc, char **argv) {
 #else
                    qOverload<int>(&QButtonGroup::buttonClicked),
 #endif
-                   [=](int id) {
-    writeSetting("input_mode", id == 5   ? "wubi"
-                               : id == 1 ? "double_pinyin"
-                                         : "pinyin");
-    writeSetting("keyboard", id == 5 ? 5 : 0);
+                   [=, previous = inputGroup->checkedId()](int id) mutable {
+    if (!writeSettings({{"input_mode", id == 5 ? "wubi" : id == 1 ? "double_pinyin" : "pinyin"},
+                        {"keyboard", id == 5 ? 5 : 0}})) {
+      inputGroup->button(previous)->setChecked(true);
+      return;
+    }
+    previous = id;
     doubleScheme->setEnabled(id == 1);
   });
-  QObject::connect(
-      doubleScheme, qOverload<int>(&QComboBox::currentIndexChanged),
-      [](int value) { writeSetting("double_pinyin_scheme", value); });
-  QObject::connect(wubiScheme, qOverload<int>(&QComboBox::currentIndexChanged),
-                   [](int value) { writeSetting("wubi_solution", value); });
+  bindChoice(doubleScheme, "double_pinyin_scheme", [](int index) { return index; });
+  bindChoice(wubiScheme, "wubi_solution", [](int index) { return index; });
   auto *emojiSetup = new QPushButton("设置...");
   QObject::connect(emojiSetup, &QPushButton::clicked, [&window] {
     runToggleDialog(&window, "表情和颜文字推荐",
@@ -1556,13 +1513,9 @@ int main(int argc, char **argv) {
   microphone->setToolTip(microphone->currentText());
   QObject::connect(microphone, &QComboBox::currentTextChanged,
                    microphone, &QWidget::setToolTip);
-  QObject::connect(
-      microphone, qOverload<int>(&QComboBox::currentIndexChanged), [microphone](int index) {
-        writeSetting("voice_microphone",
-                     index > 0
-                         ? QJsonValue::fromVariant(microphone->itemData(index))
-                         : QJsonValue("自动检测"));
-      });
+  bindChoice(microphone, "voice_microphone", [microphone](int index) {
+    return index > 0 ? microphone->itemData(index).toString() : QStringLiteral("自动检测");
+  });
   auto *punctuationMode = new QComboBox;
   punctuationMode->addItem("智能标点");
   punctuationMode->addItem("添加完整标点");
@@ -1570,9 +1523,8 @@ int main(int argc, char **argv) {
   punctuationMode->addItem("空格替换标点");
   punctuationMode->setCurrentText(
       settings.value("voice_punctuation").toString("智能标点"));
-  QObject::connect(
-      punctuationMode, &QComboBox::currentTextChanged,
-      [](const QString &value) { writeSetting("voice_punctuation", value); });
+  bindChoice(punctuationMode, "voice_punctuation",
+             [punctuationMode](int index) { return punctuationMode->itemText(index); });
   auto *provider = new QComboBox;
   provider->setObjectName("voice-provider");
   provider->addItems({"原版在线", "本地离线"});
@@ -1851,13 +1803,9 @@ int main(int argc, char **argv) {
   visual.body->addWidget(rowsCard(
       {row("拼音显示位置", "输入框不支持内嵌拼音时，自动显示在候选框内",
            preeditPosition, 64)}));
-  QObject::connect(preeditPosition,
-                   qOverload<int>(&QComboBox::currentIndexChanged),
-                   [=](int index) {
-                     writeSetting("preedit_position",
-                                  index == 1 ? QStringLiteral("candidate")
-                                             : QStringLiteral("client"));
-                   });
+  bindChoice(preeditPosition, "preedit_position", [](int index) {
+    return index == 1 ? QStringLiteral("candidate") : QStringLiteral("client");
+  });
   auto *labelStyle = new QComboBox;
   labelStyle->addItems({"微信风格", "Fcitx 默认"});
   labelStyle->setCurrentIndex(
@@ -1876,18 +1824,21 @@ int main(int argc, char **argv) {
     preview->update();
   };
   updatePreview();
-  QObject::connect(pageSize, qOverload<int>(&QSpinBox::valueChanged),
-                   [=](int value) {
-                     writeSetting("page_size", value);
-                     updatePreview();
-                   });
+  QObject::connect(pageSize, qOverload<int>(&QSpinBox::valueChanged), pageSize,
+                   [=, previous = pageSize->value()](int value) mutable {
+    if (writeSetting("page_size", value)) {
+      previous = value;
+    } else {
+      const QSignalBlocker block(pageSize);
+      pageSize->setValue(previous);
+    }
+    updatePreview();
+  });
+  bindChoice(labelStyle, "candidate_label_style", [](int index) {
+    return index == 1 ? QStringLiteral("fcitx") : QStringLiteral("wetype");
+  });
   QObject::connect(labelStyle, qOverload<int>(&QComboBox::currentIndexChanged),
-                   [=](int index) {
-                     writeSetting("candidate_label_style",
-                                  index == 1 ? QStringLiteral("fcitx")
-                                             : QStringLiteral("wetype"));
-                     updatePreview();
-                   });
+                   labelStyle, updatePreview);
 #if WETYPE_ENABLE_THEME
   auto *appearanceStatus = new QLabel;
   appearanceStatus->setObjectName("rowSubtitle");

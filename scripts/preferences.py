@@ -31,7 +31,10 @@ def read_file(path):
     if len(payload) > MAX_BYTES:
         raise ValueError("偏好文件超过 16 KiB")
     value = json.loads(payload.decode("utf-8"))
-    if not isinstance(value, dict) or value.get("standalone", False) not in (0, 1):
+    if not isinstance(value, dict):
+        raise ValueError("偏好文件格式错误")
+    flag = value.get("standalone", False)
+    if not isinstance(flag, int) or flag not in (0, 1):
         raise ValueError("偏好文件格式错误")
     return value, payload
 
