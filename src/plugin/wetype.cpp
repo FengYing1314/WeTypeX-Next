@@ -1547,13 +1547,20 @@ class WeType : public InputMethodEngineV2 {
       return *config_.appearance->autoSpaceEnglish;
     return ascii >= '0' && ascii <= '9' && *config_.appearance->autoSpaceDigit;
   }
-  bool autoSpaceEnabled(InputContext *ic, State *s) const {
+  static bool restrictedField(InputContext *ic) {
     constexpr uint64_t constrained = uint64_t(CapabilityFlag::Password) |
         uint64_t(CapabilityFlag::Sensitive) | uint64_t(CapabilityFlag::Url) |
         uint64_t(CapabilityFlag::Email) | uint64_t(CapabilityFlag::Number) |
         uint64_t(CapabilityFlag::Digit) | uint64_t(CapabilityFlag::Dialable);
-    return *config_.appearance->autoSpace && !spacingBypass_ && !s->fullWidth &&
-           !(ic->capabilityFlags().toInteger() & constrained);
+    return ic->capabilityFlags().toInteger() & constrained;
+  }
+  static bool ordinaryTextField(InputContext *ic) {
+    return !restrictedField(ic) &&
+           !ic->capabilityFlags().test(CapabilityFlag::Terminal);
+  }
+  bool autoSpaceEnabled(InputContext *ic, State *s) const {
+    return *config_.appearance->autoSpace && !spacingBypass_ &&
+           !s->fullWidth && !restrictedField(ic);
   }
   static void clearSpacing(State *s) {
     s->lastCommitTail = 0;
@@ -2691,13 +2698,8 @@ class WeType : public InputMethodEngineV2 {
            program == "com.vscodium.codium-insiders";
   }
   bool aiShortcut(InputContext *ic, const Key &key) const {
-    constexpr auto blocked =
-        uint64_t(CapabilityFlag::Password) | uint64_t(CapabilityFlag::Sensitive) |
-        uint64_t(CapabilityFlag::Terminal) | uint64_t(CapabilityFlag::Url) |
-        uint64_t(CapabilityFlag::Email) | uint64_t(CapabilityFlag::Number) |
-        uint64_t(CapabilityFlag::Digit) | uint64_t(CapabilityFlag::Dialable);
     return WETYPE_ENABLE_AI && networkEnabled() && *config_.shortcuts->aiAssistant &&
-           !(ic->capabilityFlags().toInteger() & blocked) &&
+           ordinaryTextField(ic) &&
            ic->capabilityFlags().test(CapabilityFlag::SurroundingText) &&
            key.checkKeyList(*config_.shortcuts->aiAssistantKeys);
   }
@@ -2724,14 +2726,7 @@ class WeType : public InputMethodEngineV2 {
     return true;
   }
   static bool englishCompletionField(InputContext *ic) {
-    constexpr auto blocked =
-        uint64_t(CapabilityFlag::Password) | uint64_t(CapabilityFlag::Sensitive) |
-        uint64_t(CapabilityFlag::NoSpellCheck) | uint64_t(CapabilityFlag::Url) |
-        uint64_t(CapabilityFlag::Email) | uint64_t(CapabilityFlag::Digit) |
-        uint64_t(CapabilityFlag::Number) | uint64_t(CapabilityFlag::Dialable) |
-        uint64_t(CapabilityFlag::Terminal);
-    return !(ic->capabilityFlags().toInteger() & blocked) &&
-           !nativeEnglishField(ic);
+    return ordinaryTextField(ic) && !nativeEnglishField(ic);
   }
   bool englishCompletionEnabled(InputContext *ic, const State *s) const {
     return *config_.input->englishCompletion && !s->fullWidth &&
@@ -2852,17 +2847,15 @@ class WeType : public InputMethodEngineV2 {
           selectionKey.checkKeyList(instance_->globalConfig().defaultPrevPage());
       const bool pageDown = selectionKey.check(FcitxKey_Page_Down) ||
           selectionKey.checkKeyList(instance_->globalConfig().defaultNextPage());
-      if (previous || next || pageUp || pageDown) {
-        if (previous || next)
-          moveHorizontalCandidate(*list, next);
-        else if (pageUp && list->hasPrev())
-          list->prev();
-        else if (pageDown && list->hasNext())
-          list->next();
+      if (previous || next) {
+        moveHorizontalCandidate(*list, next);
         s->englishCandidateCursor = std::max(list->globalCursorIndex(), 0);
         ic->updateUserInterface(UserInterfaceComponent::InputPanel);
         return true;
       }
+      // 补全只生成一页，翻页键停在边界并保留当前输入。
+      if (pageUp || pageDown)
+        return true;
     }
     const bool selectWithSpace = selectionKey.check(FcitxKey_space);
     const int highlighted = candidates ? std::max(candidates->cursorIndex(), 0) : 0;
