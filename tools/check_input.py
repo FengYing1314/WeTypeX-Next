@@ -46,7 +46,7 @@ def launch():
         (root / "fonts.conf").write_text("<fontconfig><dir>/test/fonts</dir><cachedir>/test/cache</cachedir></fontconfig>")
         (root / "config/fcitx5/profile").write_text(PROFILE)
         (root / CONFIG.relative_to(ROOT)).write_text('{"auto_update":false,"smart_input":true,"auto_space":true,"auto_space_digit":true}')
-        (root / "isolated-state/sync-state.json").write_text('{"group_id":8,"func_switch":7}')
+        (root / "isolated-state/sync-state.json").write_text('{"group_id":8,"func_switch":3}')
         (root / "config/fcitx5/wetype-local.tsv").write_text("dizhang\t第5章\n", encoding="utf-8")
         shutil.copy(__file__, root / "client.py")
         for name in ["backend", "account", "voice", "ai", "vmode", "update", "dummy"]:
@@ -80,6 +80,7 @@ def launch():
 
 def helper(role, args):
     if role == "backend":
+        offline = bool(json.loads(CONFIG.read_bytes()).get("standalone"))
         with subprocess.Popen(
                 ["/support/wetypex-engine-host", "/input", "serve"], cwd="/work",
                 env=dict(PATH="/usr/bin", HOME="/work", WETYPE_SUPPORT_DIR="/support", FONTCONFIG_FILE="/test/fonts.conf"),
@@ -90,7 +91,7 @@ def helper(role, args):
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
                 if b'"ready"' in line:
-                    (ROOT / "ready").touch()
+                    (ROOT / "ready").write_text("offline" if offline else "online")
     elif role == "vmode":
         message = dict(session=int(args[0]), epoch=int(args[3]), token=args[4],
                        action="commit", text="第5章")
@@ -136,10 +137,17 @@ def client():
     def controller(*args):
         return call("/controller", "org.fcitx.Fcitx.Controller1", *args)
 
-    def set_config(section, key, enabled):
+    def show_settings():
+        return controller("GetConfig", "(s)", "fcitx://config/addon/wetypex")[0]
+
+    def save_settings(values):
         value = GLib.Variant("a{sv}", {section: GLib.Variant("a{sv}", {
-            key: GLib.Variant("s", str(enabled))})})
+            key: GLib.Variant("s", str(enabled)) for key, enabled in options.items()})
+            for section, options in values.items()})
         controller("SetConfig", "(sv)", "fcitx://config/addon/wetypex", value)
+
+    def set_config(section, key, enabled):
+        save_settings({section: {key: enabled}})
 
     def settings():
         return json.loads(CONFIG.read_bytes())
@@ -176,15 +184,31 @@ def client():
     context("FocusIn")
     controller("SetCurrentIM", "(s)", "wetypex")
     (ROOT / "ready").unlink()
-    set_config("Input", "SmartInput", False)
+    shown = show_settings()["Devices"]
+    assert shown == {"ClipboardSync": "True", "DictionarySync": "False", "PhraseSync": "True"}
+    # 表单打开后远端发生变化，用户仅编辑输入设置。不能把旧表单回写给设备。
+    group_file = STATE / "sync-state.json"
+    group_file.write_text('{"group_id":8,"func_switch":7}')
+    save_settings({"Input": {"SmartInput": False}, "Devices": shown})
     wait(lambda: not settings().get("smart_input", True))
     wait((ROOT / "ready").exists, 55)
     assert not ACCOUNT.exists()
+    group_file.write_text('{"group_id":8,"func_switch":3}')
+    assert show_settings()["Devices"] == shown
+    group_file.write_text('{"group_id":9,"func_switch":3}')
+    set_config("Devices", "ClipboardSync", False)
+    group_file.write_text('{"group_id":8,"func_switch":3}')
+    assert show_settings()["Devices"] == shown
     set_config("Devices", "DictionarySync", True)
     wait(lambda: settings().get("device_dictionary_sync"))
     assert ACCOUNT.read_text().splitlines() == ["group-info 0", "set-functions 8 263"]
     assert "device_clipboard_sync" not in settings()
-    print("设备开关仅按用户修改写入，通过")
+    group_file.write_text('{"group_id":8,"func_switch":7}')
+    assert show_settings()["Devices"]["ClipboardSync"] == "True"
+    set_config("Devices", "ClipboardSync", False)
+    wait(lambda: settings().get("device_clipboard_sync") is False)
+    assert ACCOUNT.read_text().splitlines()[-2:] == ["group-info 0", "set-functions 8 258"]
+    print("设备快照、表单过期、换组和显式修改，通过")
     event_file = ROOT / "ai.log"
     def ai_events():
         if not event_file.exists():
@@ -301,6 +325,21 @@ def client():
     assert not calendar_ready()
     commit(enter, "vdate")
     print("六种 V 日期和时间入口、时间快照、继续编辑、普通编码与计算器，通过")
+
+    # 文件由外部工具修改，没有发送 ReloadAddonConfig。聚焦必须重建联网策略。
+    ready = ROOT / "ready"
+    wait(ready.exists, 55)
+    for offline in (True, False):
+        context("FocusOut")
+        ready.unlink()
+        CONFIG.write_text(json.dumps(dict(settings(), standalone=offline)))
+        context("FocusIn")
+        wait(lambda: ready.exists() and ready.read_text() == ("offline" if offline else "online"), 55)
+        assert show_settings()["Input"]["Standalone"] == str(offline)
+        compose("shi")
+        wait(lambda: len(candidates) >= 3)
+        commit(" ", candidates[0])
+    print("丢失配置重载通知后重新聚焦，双向切换联网策略并可正常输入，通过")
 
 
 def run():

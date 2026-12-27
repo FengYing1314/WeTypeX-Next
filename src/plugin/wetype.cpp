@@ -715,6 +715,9 @@ class WeType : public InputMethodEngineV2 {
     pid_t child = -1;
   };
   std::optional<PendingDeviceChange> pendingDevices_;
+  // Fcitx 可提交完整表单。比较用户实际看见的功能位，不能改用提交时的新快照。
+  mutable wetype_config::WeTypeConfig settingsForm_;
+  mutable std::optional<int64_t> settingsGroup_;
   std::filesystem::path runtimeRoot() const {
     const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
     return (data ? std::filesystem::path(data)
@@ -1951,23 +1954,25 @@ class WeType : public InputMethodEngineV2 {
     if (!error)
       instance_->reloadAddonConfig("classicui");
   }
-  int64_t pairedGroup() const {
+  int64_t pairedGroup(wetype_config::WeTypeConfig *form = nullptr) const {
     auto state = menuFile(stateDirectory() / "sync-state.json");
-    return wire::number(state.get(), "group_id");
+    const auto group = wire::number(state.get(), "group_id");
+    if (form && group > 0 && wire::get(state.get(), "func_switch"))
+      wetype_config::showDeviceMask(*form, int(wire::number(state.get(), "func_switch") & 7));
+    return group;
   }
   void deviceNotice(const char *message) {
     if (auto *ic = instance_->lastFocusedInputContext())
       showModeInfo(instance_, ic, message);
   }
-  void requestDeviceChange(wetype::DeviceChange change) {
+  void requestDeviceChange(int64_t group, wetype::DeviceChange change) {
     if (!change.changed)
       return;
     if (pendingDevices_) {
       deviceNotice("正在修改设备同步设置，请稍后重试");
       return;
     }
-    const auto group = pairedGroup();
-    if (!networkEnabled() || group <= 0) {
+    if (!networkEnabled() || group <= 0 || group != pairedGroup()) {
       deviceNotice("设备开关未保存，请先关闭单机模式并确认配对");
       return;
     }
@@ -4141,7 +4146,11 @@ public:
       scheduleRestart();
     }
   }
-  const Configuration *getConfig() const override { return &config_; }
+  const Configuration *getConfig() const override {
+    settingsForm_ = config_;
+    settingsGroup_ = pairedGroup(&settingsForm_);
+    return &settingsForm_;
+  }
   std::string subMode(const InputMethodEntry &, InputContext &ic) override {
     return modeDescription(state(&ic));
   }
@@ -4159,23 +4168,28 @@ public:
   }
   const Configuration *
   getConfigForInputMethod(const InputMethodEntry &) const override {
-    return &config_;
+    return getConfig();
   }
   void setConfig(const RawConfig &raw) override {
     finishNumericPreviews();
     const auto before = config_;
     const auto oldTheme = *config_.appearance->theme;
     const auto oldSize = *config_.appearance->candidateSize;
+    if (!settingsGroup_)
+      getConfig();
+    const auto group = *settingsGroup_;
+    settingsGroup_.reset();
+    config_.devices.setValue(*settingsForm_.devices);
     config_.load(raw, true);
     enforceBuildFeatures();
     const bool themeChanged = *config_.appearance->theme != oldTheme;
     const bool sizeChanged = *config_.appearance->candidateSize != oldSize;
     const int enabled = wetype_config::deviceMask(config_);
-    const wetype::DeviceChange devices{wetype_config::deviceMask(before) ^ enabled, enabled};
+    const wetype::DeviceChange devices{wetype_config::deviceMask(settingsForm_) ^ enabled, enabled};
     auto changes = wetype_config::changedPreferences(before, config_);
     if (!json_object_object_length(changes.get())) {
       config_ = before;
-      requestDeviceChange(devices);
+      requestDeviceChange(group, devices);
       return;
     }
     using Result = wetype::preferences::Result;
@@ -4187,28 +4201,11 @@ public:
       return;
     }
     config_ = before;
+    auto oldEngineSettings = std::move(engineSettings_);
     reloadSettings();
-    requestDeviceChange(devices);
+    requestDeviceChange(group, devices);
     applyAppearance(themeChanged, sizeChanged);
-    if (*before.voice->provider != *config_.voice->provider ||
-        *before.voice->localModel != *config_.voice->localModel)
-      cancelVoice();
-    if (frontendOnly(before)) {
-      refreshPresentation();
-      return;
-    }
-    if (networkEnabled())
-      startSync();
-    else
-      stopSync();
-    if (runtimePhase_ != RuntimePhase::Idle)
-      return;
-    stop();
-    invalidateSessions();
-    if (!start()) {
-      failed_ = true;
-      scheduleRestart();
-    }
+    applyConfiguration(before, oldEngineSettings.get());
   }
   void setConfigForInputMethod(const InputMethodEntry &,
                                const RawConfig &raw) override {
@@ -4218,23 +4215,28 @@ public:
     const auto before = config_;
     auto oldEngineSettings = std::move(engineSettings_);
     reloadSettings();
+    applyConfiguration(before, oldEngineSettings.get());
+  }
+private:
+  void applyConfiguration(const wetype_config::WeTypeConfig &before, json_object *oldEngineSettings) {
     if (*before.voice->provider != *config_.voice->provider ||
         *before.voice->localModel != *config_.voice->localModel)
       cancelVoice();
     if (frontendOnly(before) && oldEngineSettings && engineSettings_ &&
-        json_object_equal(oldEngineSettings.get(), engineSettings_.get())) {
+        json_object_equal(oldEngineSettings, engineSettings_.get())) {
       refreshPresentation();
       return;
     }
-    cancelVoice();
-    englishDictionary_.reset();
+    updateBackend(true);
+  }
+  void updateBackend(bool restart) {
     if (networkEnabled())
       startSync();
     else
       stopSync();
-    if (runtimePhase_ != RuntimePhase::Idle) {
+    if (!restart || runtimePhase_ != RuntimePhase::Idle)
       return;
-    }
+    englishDictionary_.reset();
     stop();
     invalidateSessions();
     if (!start()) {
@@ -4242,6 +4244,7 @@ public:
       scheduleRestart();
     }
   }
+public:
   ~WeType() override {
 #if defined(WETYPE_HAVE_XKB_STATE_MASK)
     xkbStateConnection_.disconnect();
@@ -4260,11 +4263,10 @@ public:
     stopSync();
   }
   void activate(const InputMethodEntry &, InputContextEvent &e) override {
+    const bool wasOnline = networkEnabled();
     reloadSettings();
-    if (networkEnabled()) {
-      startSync();
-    } else
-      stopSync();
+    // 手动编辑或配置通知丢失时，已有进程的网络命名空间仍对应上次偏好。
+    updateBackend(wasOnline != networkEnabled());
     auto *ic = e.inputContext();
     auto *current = state(ic);
     current->capsLock = current->capsLockFromDisplay = false;

@@ -51,6 +51,13 @@ int main(int argc, char **argv) {
             !wire::number(engine.get(), "wechat_emoji"),
         "按客户端生成引擎请求");
 
+  after.input.mutableValue()->cloudCandidates.setValue(true);
+  after.input.mutableValue()->standalone.setValue(true);
+  wetype_config::engineOptions(engine.get(), after, false);
+  check(!wire::number(engine.get(), "cloud_candidates") &&
+            *after.input->cloudCandidates,
+        "单机时关闭会话云候选，不覆盖用户的长期偏好");
+
   original_ui::Toggle toggle(false);
   settings_ui::bindToggle(&toggle, "standalone");
   bool warning = false;

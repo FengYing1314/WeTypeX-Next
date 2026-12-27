@@ -65,8 +65,9 @@ inline void engineOptions(json_object *request, const WeTypeConfig &config,
     const auto option = field.option;
     const bool clientOnly = option == &InputConfig::wechatEmoji ||
                             option == &InputConfig::largeEmoji;
-    wire::put(request, field.key,
-              bool(*(inputConfig.*option)) && (!clientOnly || wechat));
+    const bool enabled = bool(*(inputConfig.*option)) && (!clientOnly || wechat);
+    wire::put(request, field.key, enabled &&
+        (option != &InputConfig::cloudCandidates || !*inputConfig.standalone));
   }
   wire::put(request, "keyboard",
             int64_t(*inputConfig.mode == InputMode::Wubi ? 5 : 0));
@@ -85,6 +86,13 @@ inline int deviceMask(const WeTypeConfig &config) {
   return (*devices.clipboardSync ? wetype::clipboardSync.bit : 0) |
          (*devices.phraseSync ? wetype::phraseSync.bit : 0) |
          (*devices.dictionarySync ? wetype::dictionarySync.bit : 0);
+}
+
+inline void showDeviceMask(WeTypeConfig &config, int mask) {
+  auto *devices = config.devices.mutableValue();
+  devices->clipboardSync.setValue(mask & wetype::clipboardSync.bit);
+  devices->dictionarySync.setValue(mask & wetype::dictionarySync.bit);
+  devices->phraseSync.setValue(mask & wetype::phraseSync.bit);
 }
 
 inline void loadDevicePreferences(WeTypeConfig &config, json_object *settings) {
