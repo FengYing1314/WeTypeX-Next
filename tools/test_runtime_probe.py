@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """使用合成数据验证核心探针的启动准备和快照保全。"""
 import importlib.util
+import json
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, call, patch
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from check_runtime_profiles import rollback
 
 
 SOURCE = pathlib.Path(__file__).resolve().parents[1] / 'scripts/setup_runtime.py'
@@ -31,6 +36,28 @@ for line in sys.stdin:
         response.update(commits=['合成候选'], preedit='')
     print(json.dumps(response), flush=True)
 '''
+
+
+class ProfileRollbackTests(unittest.TestCase):
+    def test_voice_shutdown_defers_one_request(self):
+        pending = dict(action='rollback', version='3.0.4.702')
+        blocked = json.dumps(dict(deferred=True, blocked_on='voice', pending=pending))
+        ready = json.dumps(dict(current='3.0.4.702', pending={}))
+        run = Mock(side_effect=[blocked, blocked, ready, ready])
+        with patch('check_runtime_profiles.time.sleep'):
+            rollback(run, '3.0.4.702')
+        self.assertEqual(run.call_args_list, [
+            call('setup', '--rollback'), call('setup', '--activate-pending'),
+            call('setup', '--activate-pending'), call('setup', '--status')])
+
+    def test_never_retry_another_operation_or_a_timeout(self):
+        for action, elapsed in [('update', 0), ('rollback', 10)]:
+            pending = dict(action=action, version='3.0.4.702')
+            run = Mock(return_value=json.dumps(dict(deferred=True, pending=pending)))
+            with patch('check_runtime_profiles.time.monotonic', side_effect=[0, elapsed]):
+                with self.assertRaisesRegex(RuntimeError, '回退未完成'):
+                    rollback(run, '3.0.4.702')
+            run.assert_called_once_with('setup', '--rollback')
 
 
 class RuntimeProbeTests(unittest.TestCase):

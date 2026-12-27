@@ -6,6 +6,23 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
+
+
+def rollback(run, expected):
+    # 语音服务确认退出时可能还占用运行时锁。只续办同一个回退请求，避免再次回退切回新版。
+    result = json.loads(run('setup', '--rollback'))
+    deadline = time.monotonic() + 8
+    while result.get('deferred'):
+        pending = result['pending']
+        if (pending.get('action') != 'rollback' or pending.get('version') != expected
+                or pending.get('error') or time.monotonic() >= deadline):
+            raise RuntimeError(f"回退未完成，阻塞项为 {result.get('blocked_on')}")
+        time.sleep(.1)
+        result = json.loads(run('setup', '--activate-pending'))
+    status = json.loads(run('setup', '--status'))
+    if status['current'] != expected or status['pending']:
+        raise RuntimeError('未能恢复原核心')
 
 
 def check(prefix, cache, root):
@@ -64,12 +81,12 @@ def check(prefix, cache, root):
                 raise RuntimeError('原版语音识别失败')
         finally:
             run('voice', 'shutdown')
-        run('setup', '--rollback')
+        rollback(run, default)
         profiles = catalog['profiles']
         if profiles[version]['data_compatibility'] == profiles[default]['data_compatibility']:
             before = added
-        if json.loads(run('setup', '--status'))['current'] != default or phrases() != before:
-            raise RuntimeError('未能恢复原核心及常用语')
+        if phrases() != before:
+            raise RuntimeError('回退后常用语发生变化')
         if any((root / 'data/fcitx5-wetypex').rglob('.*-restore-*')):
             raise RuntimeError('回退完成后仍有临时数据目录')
 

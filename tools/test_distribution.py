@@ -1,9 +1,11 @@
 """在不访问外部服务的情况下验证软件源发布条件和 AUR 模板。"""
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prepare_distribution as dist
 
 
