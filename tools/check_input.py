@@ -252,6 +252,56 @@ def client():
     assert len(ai_events()) == 1
     print("数字键、点击和 V 工具栏保留原文，后续普通输入继续加空格，通过")
 
+    enter, backspace = 0xff0d, 0xff08
+
+    def calendar_ready():
+        return len(candidates) >= 4 and candidates[0][:4].isdigit()
+
+    for code, index in (("vdate", 1), ("vrq", 0), ("vriqi", 2),
+                        ("vtime", 3), ("vshijian", 0), ("vsj", 1)):
+        compose(code)
+        wait(calendar_ready)
+        snapshot = candidates[index]
+        if code == "vtime":
+            assert ":" in snapshot
+            # 让时钟跨过一秒，点击仍需提交刚刚显示的版本。
+            time.sleep(1.1)
+        if index >= 2:
+            commit(lambda: context("SelectCandidate", "(i)", index), snapshot)
+        else:
+            commit("2" if index else " ", snapshot)
+    compose("vdate")
+    wait(calendar_ready)
+    commit(enter, "vdate")
+    compose("vdate")
+    wait(calendar_ready)
+    key("x")
+    wait(lambda: candidates and not calendar_ready())
+    commit(enter, "vdatex")
+    compose("vdatex")
+    key(backspace)
+    wait(calendar_ready)
+    key(escape)
+    wait(lambda: not candidates)
+    HOLD.touch()
+    compose("vtime")
+    key(backspace)
+    commit(enter, "vtim", release=True)
+    compose("date")
+    wait(lambda: len(candidates) >= 2 and candidates[1][:4].isdigit())
+    assert not candidates[0][:4].isdigit()
+    commit(" ", candidates[0])
+    compose("v2+3")
+    wait(lambda: candidates and candidates[0] == "5")
+    commit(" ", "5")
+    set_config("Shortcuts", "VMode", False)
+    wait(lambda: not settings().get("v_mode", True))
+    compose("vdate")
+    wait(lambda: len(candidates) >= 2)
+    assert not calendar_ready()
+    commit(enter, "vdate")
+    print("六种 V 日期和时间入口、时间快照、继续编辑、普通编码与计算器，通过")
+
 
 def run():
     args = ["fcitx5", "-D", "-k", "--disable=all",

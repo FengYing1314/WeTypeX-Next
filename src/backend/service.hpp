@@ -44,6 +44,7 @@ struct ServiceCandidate {
   uint32_t cover = 0;
   bool cloud = false, calendarFormat = false;
 };
+enum class ServiceMode { Spelling, Tools, Calendar };
 struct ServiceSession {
   uint64_t engine = 0, revision = 0;
   std::optional<uint32_t> nativeCandidateVersion;
@@ -59,7 +60,9 @@ struct ServiceSession {
   size_t displayCursor = 0;
   std::vector<size_t> cursorStops;
   unsigned pending = 0;
-  bool vMode = false, preserveCommitSpacing = false;
+  ServiceMode mode = ServiceMode::Spelling;
+  bool inVMode() const { return mode != ServiceMode::Spelling; }
+  bool preserveCommitSpacing = false;
   bool wechatEmoji = false;
   bool extendedCandidates = false;
   std::mutex mutex;
@@ -271,7 +274,7 @@ static bool receive_candidates(ServiceSession &s, const void *payload,
     return false;
   if (!cloudResult)
     s.nativeCandidateVersion = version;
-  read_service_candidates(iterator.get(), s.candidates, s.wechatEmoji, s.vMode,
+  read_service_candidates(iterator.get(), s.candidates, s.wechatEmoji, s.inVMode(),
                           s.extendedCandidates);
   ++s.revision;
   return true;
@@ -382,6 +385,52 @@ static void service_drop_last(ServiceSession &s, bool selectedPinyin) {
   s.cursor =
       std::clamp(s.pendingCursor, selected, s.pendingRaw.size()) - selected;
 }
+static void service_input_key(ServiceSession &s, char key) {
+  s.cursor = std::min(s.cursor, s.preedit.size());
+  s.preedit.insert(s.cursor, 1, key);
+  ++s.cursor;
+  ((void (*)(uint64_t, const char *, uint32_t, const void *, uint32_t))
+       syms.at("_wxime_process_input"))(s.engine, &key, 1, nullptr, 0);
+}
+
+static void service_set_mode(ServiceSession &s, ServiceMode mode) {
+  const bool enabled = mode != ServiceMode::Spelling;
+  const bool setOption = enabled || s.inVMode();
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.mode = mode;
+  }
+  if (setOption)
+    ((void (*)(uint64_t, uint32_t, bool))syms.at(
+        "_wxime_session_set_bool_option"))(s.engine, 0x11, enabled);
+  if (!enabled)
+    ((void (*)(uint64_t))syms.at("_wxime_reset_session"))(s.engine);
+  std::lock_guard<std::mutex> lock(s.mutex);
+  clear_service_composition(s);
+}
+
+static bool service_calendar_code(const ServiceSession &s) {
+  static constexpr std::string_view codes[] = {
+      "vriqi", "vrq", "vdate", "vshijian", "vsj", "vtime"};
+  return !s.inVMode() && s.cursor == s.preedit.size() && s.selected.empty() &&
+         std::find(std::begin(codes), std::end(codes), s.preedit) != std::end(codes);
+}
+
+// 整次切换只发布一个候选快照。核心在 V 模式下只收后缀，外部仍按完整
+// 编码显示、移动光标和提交原文。继续编辑时先回到普通拼写。
+static void service_switch_calendar(ServiceSession &s, bool enable) {
+  const auto spelling = s.preedit;
+  service_set_mode(s, ServiceMode::Spelling);
+  if (enable) {
+    service_input_key(s, 'v');
+    service_set_mode(s, ServiceMode::Calendar);
+    s.preedit = "v";
+    s.cursor = 1;
+  }
+  for (size_t i = s.cursor; i < spelling.size(); ++i)
+    service_input_key(s, spelling[i]);
+}
+
 static bool service_select(ServiceSession &s, unsigned rank,
                            int64_t expected = -1) {
   ServiceCandidate c;
@@ -400,7 +449,7 @@ static bool service_select(ServiceSession &s, unsigned rank,
     if (rank >= candidates->size())
       return false;
     c = (*candidates)[rank];
-    s.preserveCommitSpacing = c.calendarFormat || s.vMode;
+    s.preserveCommitSpacing = c.calendarFormat || s.inVMode();
     s.published.clear();
   }
   using Fn = void (*)(uint64_t, const char *, uint32_t, const void *, uint32_t,
@@ -412,7 +461,7 @@ static bool service_select(ServiceSession &s, unsigned rank,
   bool finishVMode = false;
   {
     std::lock_guard<std::mutex> lock(s.mutex);
-    finishVMode = s.vMode && !s.commits.empty();
+    finishVMode = s.inVMode() && !s.commits.empty();
     if (c.cover <= s.preedit.size())
       s.preedit.erase(0, c.cover);
     s.cursor = s.preedit.size();
@@ -425,16 +474,8 @@ static bool service_select(ServiceSession &s, unsigned rank,
       clear_pending_input(s);
     }
   }
-  if (finishVMode) {
-    // Calculator candidates commit a result without consuming the expression
-    // like a pinyin candidate. End VModeV2 before accepting the next key.
-    ((void (*)(uint64_t, uint32_t, bool))syms.at(
-        "_wxime_session_set_bool_option"))(s.engine, 0x11, false);
-    ((void (*)(uint64_t))syms.at("_wxime_reset_session"))(s.engine);
-    std::lock_guard<std::mutex> lock(s.mutex);
-    s.vMode = false;
-    clear_service_composition(s);
-  }
+  if (finishVMode)
+    service_set_mode(s, ServiceMode::Spelling);
   return true;
 }
 // Caller holds the session mutex; normal replies and callback updates share
@@ -444,7 +485,7 @@ static void service_snapshot(ServiceSession &s, json_object *response,
   // Wubi can commit the previous four-code word while keeping the fifth key
   // as a new composition. The native PendingInput event owns that remaining
   // spelling; the locally accumulated keys still include the committed code.
-  if (s.keyboard == 5 && !s.vMode && !s.commits.empty()) {
+  if (s.keyboard == 5 && !s.inVMode() && !s.commits.empty()) {
     s.preedit = s.pendingRaw;
     s.selected.clear();
     s.cursor = s.preedit.size();
@@ -457,7 +498,7 @@ static void service_snapshot(ServiceSession &s, json_object *response,
     s.cursor = 0;
     clear_pending_input(s);
   }
-  if (!s.vMode && s.preedit.empty() && s.selected.empty() && !s.predicting)
+  if (!s.inVMode() && s.preedit.empty() && s.selected.empty() && !s.predicting)
     clear_service_candidates(s);
   publish_service_candidates(s);
   wire::put(response, "revision", int64_t(s.revision));
@@ -752,6 +793,10 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
       }
       std::string cursorCommit;
       int64_t cursorCommitPosition = -1;
+      const bool editing = op == "key" || op == "backspace" || op == "delete" ||
+                           op == "move" || op == "reconfigure";
+      if (editing && s.mode == ServiceMode::Calendar)
+        service_switch_calendar(s, false);
       if (op == "reconfigure") {
         // Recreate using the new settings after preceding key requests have
         // completed. Selected text is final; replay the editable spelling.
@@ -759,12 +804,8 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
           std::lock_guard<std::mutex> lock(s.mutex);
           s.commits.push_back(std::move(restoreSelected));
         }
-        for (char key : restoreInput) {
-          s.preedit += key;
-          s.cursor = s.preedit.size();
-          ((void (*)(uint64_t, const char *, uint32_t, const void *, uint32_t))
-               syms.at("_wxime_process_input"))(s.engine, &key, 1, nullptr, 0);
-        }
+        for (char key : restoreInput)
+          service_input_key(s, key);
         s.cursor = std::min(restoreCursor, s.preedit.size());
         if (s.cursor != s.preedit.size())
           ((void (*)(uint64_t, uint32_t))syms.at("_wxime_reset_internal_cursor"))(
@@ -784,17 +825,8 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
               s.engine);
         }
       } else if (op == "vmode") {
-        const bool enabled = wire::number(request.get(), "enabled", 1);
-        {
-          std::lock_guard<std::mutex> lock(s.mutex);
-          s.vMode = enabled;
-        }
-        ((void (*)(uint64_t, uint32_t, bool))syms.at(
-            "_wxime_session_set_bool_option"))(s.engine, 0x11, enabled);
-        if (!enabled)
-          ((void (*)(uint64_t))syms.at("_wxime_reset_session"))(s.engine);
-        std::lock_guard<std::mutex> lock(s.mutex);
-        clear_service_composition(s);
+        service_set_mode(s, wire::number(request.get(), "enabled", 1)
+                                ? ServiceMode::Tools : ServiceMode::Spelling);
       } else if (op == "key") {
         auto key = wire::str(request.get(), "key");
         if (key.size() != 1 || (unsigned char)key[0] < 32 ||
@@ -802,14 +834,8 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
           _exit(90);
         if (s.preedit.size() >= 128 || s.selected.size() >= 384)
           wire::put(response.get(), "error", std::string("composition limit"));
-        else {
-          s.cursor = std::min(s.cursor, s.preedit.size());
-          s.preedit.insert(s.cursor, key);
-          s.cursor += key.size();
-          ((void (*)(uint64_t, const char *, uint32_t, const void *,
-                     uint32_t))syms.at("_wxime_process_input"))(
-              s.engine, key.data(), 1, nullptr, 0);
-        }
+        else
+          service_input_key(s, key[0]);
       } else if (op == "punctuation") {
         static const std::map<std::string, std::string> map = {
             {",", "，"}, {".", "。"}, {";", "；"}, {":", "："},
@@ -849,7 +875,7 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
         }
       } else if (op == "backspace") {
         const bool selectedPinyin =
-            !s.selected.empty() && !s.keyboard && !s.vMode;
+            !s.selected.empty() && !s.keyboard && !s.inVMode();
         s.cursor = std::min(s.cursor, s.preedit.size());
         if (selectedPinyin)
           service_drop_last(s, true);
@@ -872,7 +898,7 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
         s.cursor = std::min(s.cursor, s.preedit.size());
         if (s.cursor < s.preedit.size()) {
           const bool selectedPinyin =
-              !s.selected.empty() && !s.keyboard && !s.vMode;
+              !s.selected.empty() && !s.keyboard && !s.inVMode();
           ((void (*)(uint64_t, uint32_t))syms.at(
               "_wxime_reset_internal_cursor"))(
               s.engine, uint32_t(s.preedit.size() - s.cursor - 1));
@@ -890,15 +916,17 @@ static void service_loop(wetype::host::DictionaryReady &dictionary) {
           wire::put(response.get(), "error", std::string("stale candidate"));
       } else if (op == "reset" || op == "raw") {
         auto raw = s.selected + s.preedit;
-        ((void (*)(uint64_t))syms.at("_wxime_reset_session"))(s.engine);
+        const bool wasVMode = s.inVMode();
+        service_set_mode(s, ServiceMode::Spelling);
         std::lock_guard<std::mutex> lock(s.mutex);
-        s.preserveCommitSpacing = op == "raw" && s.vMode;
-        s.vMode = false;
-        clear_service_composition(s);
+        s.preserveCommitSpacing = op == "raw" && wasVMode;
         if (op == "raw" && !raw.empty())
           s.commits.push_back(raw);
       } else if (op != "open" && op != "poll")
         wire::put(response.get(), "error", std::string("unknown operation"));
+      if (editing && wire::number(request.get(), "v_calendar") &&
+          service_calendar_code(s))
+        service_switch_calendar(s, true);
       {
         std::lock_guard<std::mutex> lock(s.mutex);
         const auto offset = op == "poll" &&

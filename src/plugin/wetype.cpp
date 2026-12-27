@@ -3512,6 +3512,7 @@ class WeType : public InputMethodEngineV2 {
     wire::put(json.get(), "before", op == std::string("predict") ? key : "");
     wire::put(json.get(), "chinese_punctuation", int64_t(!englishPunctuation(s)));
     const auto &inputConfig = *config_.input;
+    wire::put(json.get(), "v_calendar", bareVEnabled() && !s->english);
     wetype_config::engineOptions(json.get(), config_,
         wetype::WeChatEmoticons::isWeChat(ic->program()));
     wire::put(json.get(), "traditional", int64_t(s->traditional));
@@ -5150,20 +5151,6 @@ public:
           }
         }
       }
-      return;
-    }
-    static constexpr std::string_view vAliases[] = {
-        "vriqi", "vrq", "vdate", "vshijian", "vsj", "vtime"};
-    if (!commandModifiers && (sym == FcitxKey_space ||
-        (sym >= FcitxKey_1 && sym <= FcitxKey_9)) && bareVEnabled() &&
-        !s->english && !s->vMode && s->cursor == s->preedit.size() &&
-        std::find(std::begin(vAliases), std::end(vAliases), s->preedit) != std::end(vAliases)) {
-      const auto prefix = s->preedit;
-      if (enterVMode(ic, s, prefix, false)) {
-        s->vCalculator = false;
-        selectByKey(ic, sym == FcitxKey_space ? -1 : int(sym - FcitxKey_1));
-      }
-      e.filterAndAccept();
       return;
     }
     if (s->vMode && (sym == FcitxKey_Escape || vModeKey)) {
