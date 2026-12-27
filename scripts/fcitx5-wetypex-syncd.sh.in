@@ -46,7 +46,7 @@ def call(*arguments):
     try:
         result = subprocess.run([account_tool, *arguments], capture_output=True,
                                 text=True, timeout=35)
-    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         return {"ok": False}
     if not result.stdout:
         return {"ok": False}
@@ -327,8 +327,20 @@ def clipboard_command(arguments, environment, input=None):
     try:
         return subprocess.run(arguments, capture_output=True, timeout=4,
                               env=environment, input=input)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
+
+
+def _text_clipboard_item(data):
+    # 不能用 argv 传递 NUL。跳过本次同步，避免误判为空剪贴板。
+    if not data or len(data) > 16384 or b"\x00" in data:
+        return None
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return "text", data, hashlib.sha256(data).hexdigest()
+
 
 def _wl_clipboard_protocols(program, environment):
     """Match the installed tool, including old distributions' wl-clipboard."""
@@ -418,12 +430,8 @@ def _local_clipboard_silently(environment):
         _x11_environment_cache = None
         return None
     text = clipboard_command([clipboard_helper, "--read-text"], x11)
-    if text and text.returncode == 0 and 0 < len(text.stdout) <= 16384:
-        try:
-            text.stdout.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-        return "text", text.stdout, hashlib.sha256(text.stdout).hexdigest()
+    if text and text.returncode == 0:
+        return _text_clipboard_item(text.stdout)
     if text is None or text.returncode != 1:
         _x11_environment_cache = None
         return None
@@ -467,14 +475,10 @@ def local_clipboard(environment):
             if utf8_type:
                 arguments += ["--type", utf8_type]
             result = clipboard_command(arguments, environment)
-            if result and result.returncode == 0 and len(result.stdout) <= 16384:
+            if result and result.returncode == 0:
                 if not result.stdout:
                     return "empty", b"", hashlib.sha256(b"").hexdigest()
-                try:
-                    result.stdout.decode("utf-8")
-                except UnicodeDecodeError:
-                    return None
-                return "text", result.stdout, hashlib.sha256(result.stdout).hexdigest()
+                return _text_clipboard_item(result.stdout)
             return None
         return "empty", b"", hashlib.sha256(b"").hexdigest()
 
@@ -487,12 +491,8 @@ def local_clipboard(environment):
     if image is None or image.returncode != 1:
         return None
     text = clipboard_command([clipboard_helper, "--read-text"], environment)
-    if text and text.returncode == 0 and 0 < len(text.stdout) <= 16384:
-        try:
-            text.stdout.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-        return "text", text.stdout, hashlib.sha256(text.stdout).hexdigest()
+    if text and text.returncode == 0:
+        return _text_clipboard_item(text.stdout)
     if text is None or text.returncode != 1:
         return None
     return "empty", b"", hashlib.sha256(b"").hexdigest()
@@ -708,7 +708,7 @@ while True:
                     last_remote_version = version
             elif version > last_remote_version and remote:
                 encoded = remote.encode("utf-8")
-                if (len(encoded) <= 16384 and
+                if (_text_clipboard_item(encoded) is not None and
                         set_remote_clipboard("text", encoded,
                                              helper_environment, local)):
                     last_local_kind = "text"
@@ -717,15 +717,20 @@ while True:
             elif version > last_remote_version:
                 # Do not retry malformed or unsupported messages forever.
                 last_remote_version = version
-        atomic_json(runtime_path, {"group_id": last_group_id,
-                                   "core_sync_requested": core_sync_requested,
-                                   "core_sync_error": core_sync_error,
-                                   "remote_version": last_remote_version,
-                                   "local_kind": last_local_kind,
-                                   "local_digest": last_local_digest,
-                                   "clipboard_enabled": clipboard_enabled,
-                                   "clipboard_baseline_pending": baseline_pending})
+        runtime = {"group_id": last_group_id,
+                   "core_sync_requested": core_sync_requested,
+                   "core_sync_error": core_sync_error,
+                   "remote_version": last_remote_version,
+                   "local_kind": last_local_kind,
+                   "local_digest": last_local_digest,
+                   "clipboard_enabled": clipboard_enabled,
+                   "clipboard_baseline_pending": baseline_pending}
+        atomic_json(runtime_path, runtime)
         last_clipboard_enabled = clipboard_enabled
+    elif not runtime.get("group_error"):
+        # 请求失败时保留上次成功的设备和剪贴板游标，下次成功时一起清除提醒。
+        runtime["group_error"] = True
+        atomic_json(runtime_path, runtime)
     if once:
         break
     time.sleep(3 if group.get("ok") else 10)

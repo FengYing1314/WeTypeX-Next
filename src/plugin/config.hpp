@@ -54,6 +54,8 @@ FCITX_CONFIGURATION(
     Option<bool> smartInput{this, "SmartInput", "智能拼写", true};
     Option<bool> englishCompletion{this, "EnglishCompletion", "英文单词补全",
                                    false};
+    Option<bool> englishEnterCommit{this, "EnglishEnterCommit",
+                                    "英文候选回车直接上屏", false};
     Option<bool> emojiRecommend{this, "EmojiRecommend", "表情和颜文字推荐",
                                 true};
     Option<bool> wechatEmoji{this, "WechatEmoji",
@@ -72,6 +74,8 @@ FCITX_CONFIGURATION(
     Option<bool> decimalBeforeSpace{this, "DecimalBeforeSpace",
                                     "数字后的句号遇空格转为小数点", false};
     Option<bool> symbolAutoPair{this, "SymbolAutoPair", "符号自动补全", true};
+    Option<bool> addressDigitCandidates{
+        this, "AddressDigitCandidates", "网址/邮箱输入框用数字选词", true};
     Option<DefaultLanguage> defaultLanguage{
         this, "DefaultLanguage", "默认输入语言", DefaultLanguage::Chinese};
     Option<bool> fuzzyNl{this, "FuzzyNl", "模糊拼音 n/l", false};

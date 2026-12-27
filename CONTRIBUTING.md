@@ -29,8 +29,9 @@
 以下命令与 CI 的脚本检查一致：
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build --parallel
+(cd build && ctest --output-on-failure)
 for script in scripts/*.sh.in; do
   case "$script" in *-syncd.sh.in|*-update.sh.in|*-sync.sh.in) continue;; esac
   sh -n "$script"

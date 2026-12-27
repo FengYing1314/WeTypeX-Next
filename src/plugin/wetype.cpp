@@ -2,6 +2,7 @@
 #include "../common/json.hpp"
 #include "../common/punctuation_override.hpp"
 #include "config.hpp"
+#include "address_composition.hpp"
 #include "english_dictionary.hpp"
 #include "wechat_emoji.hpp"
 #include <algorithm>
@@ -1894,6 +1895,8 @@ class WeType : public InputMethodEngineV2 {
         !wire::get(j.get(), "smart_input") ||
         json_object_get_boolean(wire::get(j.get(), "smart_input")));
     input->englishCompletion.setValue(boolSetting("english_completion", false));
+    input->englishEnterCommit.setValue(
+        boolSetting("english_enter_commit", false));
     input->emojiRecommend.setValue(
         !wire::get(j.get(), "emoji_recommend") ||
         json_object_get_boolean(wire::get(j.get(), "emoji_recommend")));
@@ -1910,6 +1913,8 @@ class WeType : public InputMethodEngineV2 {
     input->symbolAutoPair.setValue(
         !wire::get(j.get(), "symbol_auto_pair") ||
         json_object_get_boolean(wire::get(j.get(), "symbol_auto_pair")));
+    input->addressDigitCandidates.setValue(
+        boolSetting("address_digit_candidates", true));
     input->standalone.setValue(!networkEnabled_);
     input->chinesePunctuation.setValue(chinesePunctuation_);
     input->rememberPunctuation.setValue(remember);
@@ -2093,6 +2098,8 @@ class WeType : public InputMethodEngineV2 {
     wire::put(json.get(), "double_pinyin_scheme", int64_t(*input.doublePinyin));
     wire::put(json.get(), "smart_input", bool(*input.smartInput));
     wire::put(json.get(), "english_completion", bool(*input.englishCompletion));
+    wire::put(json.get(), "english_enter_commit",
+              bool(*input.englishEnterCommit));
     wire::put(json.get(), "emoji_recommend", bool(*input.emojiRecommend));
     wire::put(json.get(), "wechat_emoji", bool(*input.wechatEmoji));
     wire::put(json.get(), "normal_emoji", bool(*input.normalEmoji));
@@ -2105,6 +2112,8 @@ class WeType : public InputMethodEngineV2 {
     wire::put(json.get(), "symbol_auto_change", bool(*input.symbolAutoChange));
     wire::put(json.get(), "decimal_before_space", bool(*input.decimalBeforeSpace));
     wire::put(json.get(), "symbol_auto_pair", bool(*input.symbolAutoPair));
+    wire::put(json.get(), "address_digit_candidates",
+              bool(*input.addressDigitCandidates));
     wire::put(json.get(), "cloud_candidates", bool(*input.cloudCandidates));
     wire::put(json.get(), "standalone", bool(*input.standalone));
     wire::put(json.get(), "default_language",
@@ -3176,6 +3185,15 @@ class WeType : public InputMethodEngineV2 {
         word->select(ic, selectWithSpace);
         return true;
       }
+    }
+    const bool plainEnter = !commandModifiers &&
+        !key.states().test(KeyState::Shift) &&
+        (sym == FcitxKey_Return || sym == FcitxKey_KP_Enter);
+    if (plainEnter && *config_.input->englishEnterCommit && candidates &&
+        candidates->size()) {
+      commitEnglishWord(ic, s);
+      panel(ic, s);
+      return true;
     }
     if (s->englishWord.empty())
       return false;
@@ -5473,10 +5491,12 @@ public:
     const bool editableSpelling = !s->preedit.empty() && !s->editableBegin &&
         !s->fullWidth && !s->vMode && s->vMenu == VMenu::None &&
         *config_.input->mode != wetype_config::InputMode::Wubi;
-    const bool address = editableSpelling &&
+    // 地址栏也能输入普通拼音。保留地址标点，数字是否选词另看当前拼写。
+    const bool addressField = editableSpelling &&
         (ic->capabilityFlags().test(CapabilityFlag::Email) ||
-         ic->capabilityFlags().test(CapabilityFlag::Url) ||
-         s->preedit.find_first_of("@._+-") != std::string::npos);
+         ic->capabilityFlags().test(CapabilityFlag::Url));
+    const bool address = addressField ||
+        (editableSpelling && wetype::addressComposition(s->preedit));
     bool pageDown =
         sym == FcitxKey_Page_Down ||
         key.checkKeyList(instance_->globalConfig().defaultNextPage()) ||
@@ -5729,6 +5749,16 @@ public:
         (addressSeparator || sym == FcitxKey_at ||
          (address && sym >= FcitxKey_0 && sym <= FcitxKey_9)) &&
         !hasPunctuationMapping(s, char(sym), false)) {
+      if (addressField && wetype::addressCandidateDigit(
+                              s->preedit, char(sym), *config_.input->addressDigitCandidates)) {
+        // 等当前拼写的候选到达。没有对应位置时把数字留在原文中。
+        if (deferUntilCandidates(s, e))
+          return;
+        if (selectByKey(ic, int(sym - FcitxKey_1))) {
+          e.filterAndAccept();
+          return;
+        }
+      }
       const bool literal = address || sym == FcitxKey_at;
       // A period after Chinese input still commits the word and its full
       // stop. Wait for the current spelling before deciding between the two.

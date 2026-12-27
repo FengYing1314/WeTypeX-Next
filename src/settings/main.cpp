@@ -1308,6 +1308,11 @@ int main(int argc, char **argv) {
        row("英文单词补全", "英文模式下按词频显示候选，按空格补全首项",
            toggle(wetype::settingBool(settings.value("english_completion"), false),
                   true, "english_completion")),
+       row("英文候选回车直接上屏",
+           "有英文补全候选时按回车只上屏已输入内容，不换行",
+           toggle(wetype::settingBool(
+                      settings.value("english_enter_commit"), false),
+                  true, "english_enter_commit")),
        row("表情和颜文字推荐", {}, emojiSetup, 50)}));
   auto *languageSetup = new QPushButton("设置..."),
        *fuzzySetup = new QPushButton("设置...");
@@ -1379,6 +1384,11 @@ int main(int argc, char **argv) {
        row("符号自动补全", "自动补全成对符号的右半部分",
            toggle(wetype::settingBool(settings.value("symbol_auto_pair"), true),
                   true, "symbol_auto_pair")),
+       row("网址/邮箱输入框用数字选词",
+           "关闭后，地址栏、网址或邮箱输入框中的 0–9 一律按字面输入",
+           toggle(wetype::settingBool(
+                      settings.value("address_digit_candidates"), true),
+                  true, "address_digit_candidates")),
        row("默认输入语言（中文/英文）", {}, languageSetup, 52),
        row("模糊拼音", {}, fuzzySetup, 52)}));
   input.body->addWidget(rowsCard(
@@ -1908,14 +1918,10 @@ int main(int argc, char **argv) {
   pages->addWidget(shortcuts.widget);
 
   auto devices = page("跨设备");
-  const auto syncState = readJsonObject(
-      QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
-      "/fcitx5-wetypex/state/sync-state.json");
-  const qint64 syncGroup = wetype::jsonInteger(syncState.value("group_id"));
-  const int syncFunctions = syncState.value("func_switch").toInt();
-  const bool syncAvailable =
-      syncGroup > 0 &&
-      !wetype::settingBool(settings.value("standalone"), false);
+  const auto syncDirectory = QStandardPaths::writableLocation(
+      QStandardPaths::GenericDataLocation) + "/fcitx5-wetypex/state/";
+  QJsonObject syncState;
+  bool updatingFunctions = false, requestingSync = false;
   auto *deviceHero = new QWidget;
   auto *deviceHeroLayout = new QHBoxLayout(deviceHero);
   deviceHeroLayout->setContentsMargins(82, 0, 82, 0);
@@ -1940,23 +1946,21 @@ int main(int argc, char **argv) {
   deviceHero->setStyleSheet("font-size:20px;background:transparent;");
   devices.body->addWidget(deviceHero);
   auto *transfer = greenButton("传文件");
-  transfer->setEnabled(
-      !wetype::settingBool(settings.value("standalone"), false));
   QObject::connect(transfer, &QPushButton::clicked, [] {
     QProcess::startDetached(QStringLiteral(WETYPE_TRANSFER), {});
   });
-  auto *clipboardSync = new Toggle(syncFunctions & 1);
-  auto *dictionarySync = new Toggle(syncFunctions & 4);
-  auto *phraseSync = new Toggle(syncFunctions & 2);
-  for (auto *control : {clipboardSync, dictionarySync, phraseSync})
-    control->setEnabled(syncAvailable);
+  auto *clipboardSync = new Toggle(false);
+  auto *dictionarySync = new Toggle(false);
+  auto *phraseSync = new Toggle(false);
   auto *syncNow = greenButton("立即请求同步");
-  syncNow->setEnabled(syncAvailable);
-  auto requestSync = [=, &window] {
+  auto requestSync = [&, syncNow] {
+    requestingSync = true;
     syncNow->setEnabled(false);
     runAccount(&window, {"sync-now"},
-               [=, &window](int code, const QJsonObject &result) {
-                 syncNow->setEnabled(syncAvailable);
+               [&, syncNow](int code, const QJsonObject &result) {
+                 requestingSync = false;
+                 syncNow->setEnabled(wetype::jsonInteger(syncState.value("group_id")) > 0 &&
+                                     !wetype::settingBool(readSettings().value("standalone")));
                  if (!code && result.value("requested").toBool())
                    QMessageBox::information(
                        &window, "同步",
@@ -1969,32 +1973,35 @@ int main(int argc, char **argv) {
                });
   };
   QObject::connect(syncNow, &QPushButton::clicked, requestSync);
-  auto updateFunctions = [=, &window](bool) {
-    const int mask = (syncFunctions & ~7) |
+  auto showFunctions = [=](int mask) {
+    QSignalBlocker a(clipboardSync), b(dictionarySync), c(phraseSync);
+    clipboardSync->setChecked(mask & 1);
+    phraseSync->setChecked(mask & 2);
+    dictionarySync->setChecked(mask & 4);
+  };
+  auto updateFunctions = [&](bool) {
+    const auto group = wetype::jsonInteger(syncState.value("group_id"));
+    const int mask = (syncState.value("func_switch").toInt() & ~7) |
                      (clipboardSync->isChecked() ? 1 : 0) |
                      (phraseSync->isChecked() ? 2 : 0) |
                      (dictionarySync->isChecked() ? 4 : 0);
-    writeSetting("device_clipboard_sync", clipboardSync->isChecked());
-    writeSetting("device_dictionary_sync", dictionarySync->isChecked());
-    writeSetting("device_phrase_sync", phraseSync->isChecked());
+    updatingFunctions = true;
     for (auto *control : {clipboardSync, dictionarySync, phraseSync})
       control->setEnabled(false);
     runAccount(
-        &window,
-        {"set-functions", QString::number(syncGroup), QString::number(mask)},
-        [=, &window](int code, const QJsonObject &result) {
-          const bool ok = !code && result.value("ok").toBool();
-          if (!ok) {
-            QSignalBlocker a(clipboardSync), b(dictionarySync), c(phraseSync);
-            clipboardSync->setChecked(syncFunctions & 1);
-            phraseSync->setChecked(syncFunctions & 2);
-            dictionarySync->setChecked(syncFunctions & 4);
+        &window, {"set-functions", QString::number(group), QString::number(mask)},
+        [&, group, mask](int code, const QJsonObject &result) {
+          updatingFunctions = false;
+          if (group != wetype::jsonInteger(syncState.value("group_id")) ||
+              code || !result.value("ok").toBool()) {
+            showFunctions(syncState.value("func_switch").toInt());
+            return;
           }
-          for (auto *control : {clipboardSync, dictionarySync, phraseSync})
-            control->setEnabled(syncAvailable);
-          if (ok)
-            runAccount(&window, {"sync-now", "--refresh-state"},
-                       [](int, const QJsonObject &) {});
+          writeSetting("device_clipboard_sync", bool(mask & 1));
+          writeSetting("device_dictionary_sync", bool(mask & 4));
+          writeSetting("device_phrase_sync", bool(mask & 2));
+          runAccount(&window, {"sync-now", "--refresh-state"},
+                     [](int, const QJsonObject &) {});
         });
   };
   QObject::connect(clipboardSync, &QAbstractButton::toggled, updateFunctions);
@@ -2015,8 +2022,6 @@ int main(int argc, char **argv) {
   devices.body->addWidget(deviceLabel);
   auto *matchCode = greenButton("查看匹配码"),
        *mobileDownload = greenButton("下载手机版");
-  matchCode->setEnabled(
-      !wetype::settingBool(settings.value("standalone"), false));
   QObject::connect(mobileDownload, &QPushButton::clicked, [] {
     QDesktopServices::openUrl(QUrl("https://z.weixin.qq.com/"));
   });
@@ -2026,32 +2031,58 @@ int main(int argc, char **argv) {
     localModel = QString::fromUtf8(modelFile.readAll()).trimmed();
   if (localModel.isEmpty())
     localModel = "LINUX";
-  QList<QWidget *> deviceRows;
-  deviceRows.append(iconRow("icon_transfer_computer_mini.png", localModel,
-                            "本机", matchCode));
-  for (const auto &entry : syncState.value("devices").toArray()) {
-    const auto device = entry.toObject();
-    const auto name = device.value("name").toString();
-    const int platform = device.value("platform").toInt();
-    if (name.isEmpty() || (name == localModel && platform == 5))
-      continue;
-    const QString icon = platform == 1   ? "icon_transfer_android_mini.png"
-                         : platform == 2 ? "icon_transfer_ios_mini.png"
-                                         : "icon_transfer_computer_mini.png";
-    deviceRows.append(iconRow(
-        icon, name, device.value("client_version").toString(), nullptr, 58));
-  }
-  if (!syncGroup)
-    deviceRows.append(iconRow("icon_transfer_ios_mini.png",
-                              "关联 iOS/Android 版本即可体验跨设备同步", {},
-                              mobileDownload));
-  devices.body->addWidget(rowsCard(deviceRows));
+  auto *deviceRows = rowsCard({
+      iconRow("icon_transfer_computer_mini.png", localModel, "本机", matchCode)});
+  auto *suggestPairing = iconRow("icon_transfer_ios_mini.png",
+                                 "关联 iOS/Android 版本即可体验跨设备同步", {},
+                                 mobileDownload);
+  deviceRows->layout()->addWidget(suggestPairing);
+  devices.body->addWidget(deviceRows);
   auto *associate = new QPushButton("关联设备");
   associate->setIcon(QIcon(asset("icon_sync_device")));
   associate->setStyleSheet("color:#00bf83;border:1px solid "
                            "#e9e9e9;background:white;min-height:42px;");
-  associate->setEnabled(
-      !wetype::settingBool(settings.value("standalone"), false));
+  auto refreshDevices = [&] {
+    const auto state = readJsonObject(syncDirectory + "sync-state.json");
+    const auto runtime = readJsonObject(syncDirectory + "sync-runtime.json");
+    const bool online = !wetype::settingBool(readSettings().value("standalone"));
+    const bool paired = wetype::jsonInteger(state.value("group_id")) > 0;
+    const bool error = state.value("error").toInt() ||
+                       state.value("service_error").toInt() ||
+                       runtime.value("group_error").toBool() ||
+                       !runtime.value("core_sync_error").toString().isEmpty();
+    deviceNotice->setVisible(online && (error || (!paired && state.contains("group_id"))));
+    deviceNotice->setToolTip(error ? "同步异常，请检查网络和输入法状态" : "尚未关联设备");
+    for (auto *button : {transfer, matchCode, associate})
+      button->setEnabled(online);
+    syncNow->setEnabled(online && paired && !requestingSync);
+    for (auto *control : {clipboardSync, dictionarySync, phraseSync})
+      control->setEnabled(online && paired && !updatingFunctions);
+    if (!updatingFunctions &&
+        (state.value("group_id") != syncState.value("group_id") ||
+         state.value("func_switch") != syncState.value("func_switch")))
+      showFunctions(state.value("func_switch").toInt());
+    suggestPairing->setVisible(!paired);
+    if (state.value("devices") != syncState.value("devices")) {
+      auto *layout = deviceRows->layout();
+      while (layout->count() > 2)
+        delete layout->itemAt(2)->widget();
+      for (const auto &entry : state.value("devices").toArray()) {
+        const auto device = entry.toObject();
+        const auto name = device.value("name").toString();
+        const int platform = device.value("platform").toInt();
+        if (name.isEmpty() || (name == localModel && platform == 5))
+          continue;
+        const QString icon = platform == 1   ? "icon_transfer_android_mini.png"
+                             : platform == 2 ? "icon_transfer_ios_mini.png"
+                                             : "icon_transfer_computer_mini.png";
+        layout->addWidget(iconRow(icon, name,
+                                  device.value("client_version").toString(), nullptr, 58));
+      }
+    }
+    syncState = state;
+  };
+  refreshDevices();
   auto showPairing = [&window] {
     if (window.findChild<QWidget *>("pairingOverlay"))
       return;
@@ -2278,6 +2309,7 @@ int main(int argc, char **argv) {
   about.body->addLayout(runtimeButtons);
   auto *runtimeTimer = new QTimer(&window);
   QObject::connect(runtimeTimer, &QTimer::timeout, refreshRuntime);
+  QObject::connect(runtimeTimer, &QTimer::timeout, &window, refreshDevices);
   runtimeTimer->start(1500);
   refreshRuntime();
   about.body->addStretch();

@@ -114,6 +114,16 @@ env GTK_IM_MODULE=fcitx application --ozone-platform=x11
 
 Arch 的模块包为 `fcitx5-gtk`，Debian/Ubuntu 通常为 `fcitx5-frontend-gtk3`，版本应与当前 Fcitx 框架匹配。可把命令写入该应用的用户级 `.desktop` 启动项，保留原命令中的路径和占位参数。这些调整只作用于对应应用。
 
+### 钉钉聊天框无法输入中文
+
+如果在 KDE Plasma Wayland 上只有使用 Qt 5.15 和 XWayland 的钉钉聊天框不出候选，先确认已安装 Fcitx5 的 Qt5 输入法模块。完全退出钉钉（包括托盘进程），用实际安装路径单独试启动：
+
+```sh
+env QT_IM_MODULE=fcitx /opt/apps/com.alibabainc.dingtalk/files/Elevator.sh
+```
+
+若聊天框能选词，可在用户目录的钉钉 `.desktop` 启动项中给原 `Exec=` 命令加上 `env QT_IM_MODULE=fcitx` 前缀，保留原路径和参数。使用开机自启时也要核对自启项。无需修改系统环境或厂商脚本。撤销时去掉前缀并完整重启钉钉。
+
 ### Chrome 的地址栏与网页引号行为不同
 
 先按[自动配对标点规则](input-handling.md#自动配对标点)逐次检查输入结果。原版会根据光标前后文字和选区决定是否配对；客户端提供的上下文不同，结果也可能不同。特别是 Chromium 的部分 GTK 输入法桥接不提供周边文本，此时输入法无法确认光标是否已经位于一对符号之间。
@@ -220,7 +230,9 @@ Ubuntu 22.04 的 `pw-record` 0.3.48 不支持 `--raw` 和 `--properties`；WeTyp
 
 部分终端和编辑器对输入法的异步提交处理不同。语音面板显示了结果而输入框没有文字时，开启“语音输入 → 识别后复制到剪贴板”，识别后在目标应用中粘贴。剪贴板中有文字说明识别和复制成功，应用是否接收了提交需要单独确认。
 
-Wayland 下复制优先使用兼容的 data-control 协议；旧版 wl-clipboard 与桌面协议不匹配时，尝试通过 XWayland 静默复制；都不可用时跳过复制。可检查 `wl-copy --version`、`fcitx5-wetypex-clipboard-set --wayland-clipboard-protocols` 以及应用实际使用的输入法通道。VS Code 等 Electron 应用也可以按[上文](#electron-应用在-wayland-下候选框固定在左上角)尝试原生 Wayland 或 XWayland。
+Wayland 下复制优先使用兼容的 data-control 协议；旧版 wl-clipboard 与桌面协议不匹配时，尝试通过 XWayland 静默复制；都不可用时跳过复制。可检查 `wl-copy --version`、`fcitx5-wetypex-clipboard-set --wayland-clipboard-protocols` 以及应用实际使用的输入法通道。
+
+如果 VS Code 编辑器可以上屏，集成终端却丢失语音结果，先完全退出所有窗口，再用 `env GTK_IM_MODULE=fcitx code --ozone-platform=x11` 对照测试。若该方式有效，可仅为 VS Code 保留 XWayland 启动参数。高分屏缩放可能有差异。去掉参数并重启即可恢复[原生 Wayland](#electron-应用在-wayland-下候选框固定在左上角)。
 
 ## 界面
 
