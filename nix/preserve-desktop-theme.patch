@@ -157,13 +157,20 @@ diff --git a/src/plugin/wetype.cpp b/src/plugin/wetype.cpp
 diff --git a/src/settings/main.cpp b/src/settings/main.cpp
 --- a/src/settings/main.cpp
 +++ b/src/settings/main.cpp
-@@ -1,5 +1,4 @@
+@@ -1,4 +1,3 @@
 -#include "../common/appearance.hpp"
  #include "../common/punctuation_override.hpp"
  #include "../common/qt_helpers.hpp"
  #include "original_windows.hpp"
- #include <fcitxqtkeysequencewidget.h>
-@@ -267,26 +266,6 @@
+@@ -17,7 +16,6 @@
+ #include <QElapsedTimer>
+ #include <QFile>
+ #include <QFileInfo>
+-#include <QFontComboBox>
+ #include <QFormLayout>
+ #include <QJsonArray>
+ #include <QJsonDocument>
+@@ -328,26 +326,6 @@
      dialog.accept();
    });
    return dialog.exec() == QDialog::Accepted;
@@ -190,12 +197,13 @@ diff --git a/src/settings/main.cpp b/src/settings/main.cpp
  }
  static QFrame *rowsCard(const QList<QWidget *> &rows) {
    auto *frame = card();
-@@ -891,53 +870,6 @@
+@@ -1016,60 +994,6 @@
      if (value) refresh();
    }
  };
 -static bool applyClassicTheme(int mode, std::optional<int> size,
--                              bool themeChanged, QLabel *status) {
+-                              bool themeChanged, QLabel *status,
+-                              const QString &family = {}) {
 -  QString path = configDir() + "/conf/classicui.conf";
 -  QString backup = configDir() + "/wetype-appearance-backup.json";
 -  QFile file(path);
@@ -223,9 +231,15 @@ diff --git a/src/settings/main.cpp b/src/settings/main.cpp
 -              {"UseAccentColor", "False"},
 -              {"PreferTextIcon", "False"}};
 -  }
--  if (size)
--    values["Font"] = wetype::candidateFontWithSize(
--        wetype::classicUiValue(text.toStdString(), "Font").value_or(""), *size);
+-  if (size || !family.isEmpty()) {
+-    auto font = wetype::parseCandidateFont(
+-        wetype::classicUiValue(text.toStdString(), "Font").value_or(""));
+-    if (!family.isEmpty())
+-      font.family = family.toStdString();
+-    if (size)
+-      font.size = std::to_string(*size);
+-    values["Font"] = font.description();
+-  }
 -  text = QString::fromStdString(
 -      wetype::updateClassicUi(text.toStdString(), values));
 -  if (!writeFile(path, text.toUtf8())) {
@@ -244,7 +258,7 @@ diff --git a/src/settings/main.cpp b/src/settings/main.cpp
  using ToggleSpec = std::tuple<QString, QString, bool>;
  static void runToggleDialog(QWidget *owner, const QString &title,
                              const QList<ToggleSpec> &options) {
-@@ -1029,7 +961,6 @@
+@@ -1161,7 +1085,6 @@
    if (!preferences.exists() && !preferences.isSymLink())
      QProcess::execute(QStringLiteral(WETYPE_INIT_SETTINGS), QStringList{});
    const auto settings = readSettings();
@@ -252,35 +266,50 @@ diff --git a/src/settings/main.cpp b/src/settings/main.cpp
    app.setStyleSheet(R"(
      * { font-family:"Microsoft YaHei","Noto Sans CJK SC",sans-serif; font-size:14px; color:#202124; }
      QWidget#windowSurface,QWidget#contentPage,QScrollArea#pageScroll,QScrollArea#pageScroll>QWidget>QWidget { background:#f7f7f7; }
-@@ -1586,43 +1517,8 @@
-   preview->setStyleSheet(
-       "background:#ccefd3;border-radius:10px;font-size:18px;");
+@@ -1779,58 +1702,8 @@
+   auto visual = page("外观", false);
+   auto *preview = new CandidatePreview;
    visual.body->addWidget(preview);
 -  auto *candidateSize = new QSlider(Qt::Horizontal);
 -  candidateSize->setRange(10, 18);
--  const auto fontDescription =
--      appearance.value("Font")
--          .section(QRegularExpression(QStringLiteral("[ \t]+[@#]")), 0, 0)
--          .trimmed();
--  const auto fontSizeMatch =
--      QRegularExpression(
--          QStringLiteral("(?:^|[ \t])([0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:px)?$"))
--          .match(fontDescription);
+-  const auto currentFont = wetype::parseCandidateFont(
+-      appearance.value("Font").toStdString());
 -  bool fontSizeValid = false;
--  const auto fontSize = fontSizeMatch.captured(1).toDouble(&fontSizeValid);
+-  const auto fontSize = QString::fromStdString(currentFont.size).toDouble(&fontSizeValid);
 -  candidateSize->setValue(fontSizeValid
 -                              ? qRound(std::clamp(fontSize, 10.0, 18.0))
 -                              : settings.value("candidate_size").toInt(13));
+-  auto *fonts = new QFontComboBox;
+-  fonts->setAccessibleName("候选字体");
+-  fonts->setEditable(false);
+-  fonts->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+-  fonts->setCurrentFont(QFont(QString::fromStdString(currentFont.family).section(',', 0, 0)));
+-  auto *applyFont = greenButton("应用字体");
+-  applyFont->setEnabled(false);
+-  applyFont->setStyleSheet("QPushButton:disabled{background:#e7e7e7;color:#777;border-color:#e7e7e7;}");
+-  auto *fontControls = new QWidget;
+-  auto *fontLayout = new QHBoxLayout(fontControls);
+-  fontLayout->setContentsMargins(0, 0, 0, 0);
+-  fontLayout->addWidget(fonts, 1);
+-  fontLayout->addWidget(applyFont);
+-  fontControls->setMinimumWidth(225);
+-  visual.body->addWidget(rowsCard({row("候选字体", {}, fontControls, 52)}));
 -  auto *sliderBox = new QWidget;
 -  sliderBox->setFixedHeight(120);
 -  auto *sliderLayout = new QVBoxLayout(sliderBox);
 -  sliderLayout->setContentsMargins(15, 10, 15, 8);
--  sliderLayout->addWidget(new QLabel("候选字大小"));
+-  auto *sizeTitle = new QLabel;
+-  sliderLayout->addWidget(sizeTitle);
 -  sliderLayout->addWidget(candidateSize);
--  auto *ticks =
--      new QLabel("最小　　　　　　　　　　　 默认　　　　　　　　　　　最大");
--  ticks->setObjectName("rowSubtitle");
--  sliderLayout->addWidget(ticks);
+-  auto *ticks = new QHBoxLayout;
+-  for (const auto *name : {"最小", "默认", "最大"}) {
+-    if (ticks->count())
+-      ticks->addStretch();
+-    auto *label = new QLabel(name);
+-    label->setObjectName("rowSubtitle");
+-    ticks->addWidget(label);
+-  }
+-  sliderLayout->addLayout(ticks);
 -  auto *sliderCard = card();
 -  auto *sliderCardLayout = new QVBoxLayout(sliderCard);
 -  sliderCardLayout->setContentsMargins(0, 0, 0, 0);
@@ -294,17 +323,47 @@ diff --git a/src/settings/main.cpp b/src/settings/main.cpp
 -  theme->setCurrentIndex(themeMode);
 -  visual.body->addWidget(rowsCard({row("主题模式", {}, theme, 48)}));
 +  visual.body->addWidget(rowsCard({row(
-+      "候选窗外观", "皮肤、字号和深浅模式沿用桌面主题设置", nullptr, 64)}));
++      "候选窗外观", "字体、字号和深浅模式沿用桌面主题设置", nullptr, 64)}));
    auto *preeditPosition = new QComboBox;
    preeditPosition->addItems({"输入框内", "候选框内"});
    preeditPosition->setCurrentIndex(
-@@ -1677,29 +1573,6 @@
+@@ -1875,61 +1748,6 @@
                                               : QStringLiteral("wetype"));
                       updatePreview();
                     });
 -  auto *appearanceStatus = new QLabel;
 -  appearanceStatus->setObjectName("rowSubtitle");
 -  visual.body->addWidget(appearanceStatus);
+-  auto previewFont = [=] {
+-    sizeTitle->setText(QString("候选字大小  %1").arg(candidateSize->value()));
+-    auto font = fonts->currentFont();
+-    if (currentFont.unit == "px")
+-      font.setPixelSize(candidateSize->value());
+-    else
+-      font.setPointSize(candidateSize->value());
+-    const auto style = QString::fromStdString(currentFont.style).toLower();
+-    font.setBold(style.contains("bold") || style.contains("heavy") || style.contains("black"));
+-    font.setItalic(style.contains("italic") || style.contains("oblique"));
+-    preview->face = font;
+-    preview->dark = theme->currentIndex() == 2 ||
+-        (theme->currentIndex() == 0 && qApp->palette().window().color().lightness() < 128);
+-    preview->update();
+-  };
+-  previewFont();
+-  QObject::connect(fonts, &QFontComboBox::currentFontChanged, [=] {
+-    previewFont();
+-    applyFont->setEnabled(true);
+-  });
+-  QObject::connect(applyFont, &QPushButton::clicked, [=] {
+-    const auto family = fonts->currentFont().family();
+-    if (family.isEmpty() || family.contains(QRegularExpression(R"([\r\n\\"])"))) {
+-      appearanceStatus->setText("无法使用此字体名称，请换一个字体");
+-      return;
+-    }
+-    if (applyClassicTheme(theme->currentIndex(), std::nullopt, false,
+-                          appearanceStatus, family))
+-      applyFont->setEnabled(false);
+-  });
 -  auto appliedSize = std::make_shared<int>(candidateSize->value());
 -  auto applySize = [=] {
 -    if (candidateSize->value() == *appliedSize)
@@ -317,11 +376,13 @@ diff --git a/src/settings/main.cpp b/src/settings/main.cpp
 -  };
 -  QObject::connect(candidateSize, &QSlider::sliderReleased, applySize);
 -  QObject::connect(candidateSize, &QSlider::valueChanged, [=](int) {
+-    previewFont();
 -    if (!candidateSize->isSliderDown())
 -      applySize();
 -  });
 -  QObject::connect(
 -      theme, qOverload<int>(&QComboBox::currentIndexChanged), [=](int index) {
+-        previewFont();
 -        if (applyClassicTheme(index, std::nullopt, true, appearanceStatus))
 -          writeSetting("theme_mode", index);
 -      });

@@ -1,6 +1,7 @@
 #pragma once
 #include "../common/qt_helpers.hpp"
 
+#include <algorithm>
 #include <QAbstractButton>
 #include <QBoxLayout>
 #include <QFrame>
@@ -69,6 +70,59 @@ inline QIcon navIcon(const QString &name) {
   icon.addPixmap(tinted(name, Qt::white), QIcon::Selected, QIcon::Off);
   return icon;
 }
+
+class CandidatePreview final : public QWidget {
+public:
+  QFont face;
+  int count = 5;
+  bool dots = false, dark = false;
+
+  CandidatePreview() {
+    face.setPointSize(13);
+    setFixedHeight(120);
+    setAccessibleName("候选预览");
+  }
+
+  void paintEvent(QPaintEvent *) override {
+    static const QStringList words{"微信", "微心", "维新", "威信", "违心",
+                                   "唯心", "卫星", "微型", "为新"};
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setFont(face);
+    const QFontMetrics metrics(face);
+    const int h = metrics.height() + 10;
+    QStringList cells;
+    QList<QRect> areas;
+    int x = 4, y = 4, total = 0;
+    for (int i = 0; i < count; ++i) {
+      cells << QString::number(i + 1) + (dots ? ". " : "") + words[i];
+      const int w = metrics.horizontalAdvance(cells.back()) + 18;
+      if (x > 4 && x + w + 4 > width() - 24) {
+        x = 4;
+        y += h;
+      }
+      areas << QRect(x, y, w, h);
+      x += w;
+      total = std::max(total, x + 4);
+    }
+    const int heightNeeded = y + h + 4;
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor("#e2f4ed"));
+    p.drawRoundedRect(rect(), 10, 10);
+    p.translate(width() / 2., height() / 2.);
+    const double scale = std::min(1., (height() - 16.) / heightNeeded);
+    p.scale(scale, scale);
+    p.translate(-total / 2., -heightNeeded / 2.);
+    p.setBrush(QColor(dark ? "#303235" : "#ffffff"));
+    p.drawRoundedRect(0, 0, total, heightNeeded, 9, 9);
+    p.setBrush(QColor("#11ae80"));
+    p.drawRoundedRect(areas.front(), 6, 6);
+    for (int i = 0; i < count; ++i) {
+      p.setPen(QColor(!i || dark ? "#ffffff" : "#343638"));
+      p.drawText(areas[i], Qt::AlignCenter, cells[i]);
+    }
+  }
+};
 
 class Toggle final : public QAbstractButton {
 public:

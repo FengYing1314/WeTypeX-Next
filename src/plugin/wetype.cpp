@@ -160,6 +160,25 @@ static std::pair<std::string, std::string> splitPair(const std::string &text) {
   const auto first = std::min(firstUtf8Size(text), text.size());
   return {text.substr(0, first), text.substr(first)};
 }
+static std::string flattenVoicePreedit(const std::string &raw) {
+  std::string out;
+  out.reserve(raw.size());
+  bool pendingSpace = false;
+  for (char c : raw) {
+    if (c == '\r' || c == '\n') {
+      if (!out.empty())
+        pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      if (out.back() != ' ' && c != ' ')
+        out.push_back(' ');
+      pendingSpace = false;
+    }
+    out.push_back(c);
+  }
+  return out;
+}
 static std::string formatPinyinPreedit(const std::string &raw) {
   // Uppercase letters participate in the original core's mixed-case/English
   // composition. Keep their raw spelling while awaiting its display text.
@@ -654,7 +673,8 @@ class WeType : public InputMethodEngineV2 {
   uint64_t voiceSession_ = 0, voiceEpoch_ = 0;
   uint64_t voiceStatusUntil_ = 0;
   pid_t voiceDaemonPid_ = 0;
-  std::string voiceToken_, voiceText_, voicePhase_, voiceError_;
+  std::string voiceToken_, voiceText_, voiceClientPreedit_, voicePhase_,
+      voiceError_;
   int voiceLevel_ = 0;
   pid_t syncChild_ = -1;
   bool replayingKeys_ = false, replayingCursor_ = false;
@@ -1244,6 +1264,8 @@ class WeType : public InputMethodEngineV2 {
     comparable.voice.mutableValue()->provider.setValue(*before.voice->provider);
     comparable.voice.mutableValue()->localModel.setValue(*before.voice->localModel);
     comparable.voice.mutableValue()->showPanel.setValue(*before.voice->showPanel);
+    comparable.voice.mutableValue()->inlinePreedit.setValue(
+        *before.voice->inlinePreedit);
     return comparable == before;
   }
   void refreshPresentation() {
@@ -1995,6 +2017,7 @@ class WeType : public InputMethodEngineV2 {
     voice->copyToClipboard.setValue(
         boolSetting("voice_copy_to_clipboard", true));
     voice->showPanel.setValue(boolSetting("voice_show_panel", true));
+    voice->inlinePreedit.setValue(boolSetting("voice_inline_preedit", true));
     auto stringSetting = [&](const char *name, const char *fallback) {
       auto value = wire::str(j.get(), name);
       return value.empty() ? std::string(fallback) : value;
@@ -2069,7 +2092,8 @@ class WeType : public InputMethodEngineV2 {
                             "candidate_label_style", "candidate_size",
                             "theme_mode", "chinese_punctuation",
                             "remember_punctuation", "voice_provider",
-                            "local_voice_model", "voice_show_panel"})
+                            "local_voice_model", "voice_show_panel",
+                            "voice_inline_preedit"})
       if (j && json_object_is_type(j.get(), json_type_object))
         json_object_object_del(j.get(), key);
     engineSettings_ = std::move(j);
@@ -2176,6 +2200,7 @@ class WeType : public InputMethodEngineV2 {
     wire::put(json.get(), "voice_copy_to_clipboard",
               bool(*voice.copyToClipboard));
     wire::put(json.get(), "voice_show_panel", bool(*voice.showPanel));
+    wire::put(json.get(), "voice_inline_preedit", bool(*voice.inlinePreedit));
     wire::put(json.get(), "voice_launch_key",
               Key::keyListToString(*voice.launchKey));
     wire::put(json.get(), "voice_hold_key",
@@ -2440,6 +2465,11 @@ class WeType : public InputMethodEngineV2 {
     s->preedit.clear();
     s->cursor = 0;
     clearDisplayState(s);
+    const bool hadClientPreedit = !ic->inputPanel().clientPreedit().empty();
+    const bool hadPanel = !ic->inputPanel().preedit().empty() ||
+                          !ic->inputPanel().auxUp().empty() ||
+                          !ic->inputPanel().auxDown().empty() ||
+                          ic->inputPanel().candidateList() != nullptr;
     ic->inputPanel().reset();
     voiceRecording_ = true;
     voicePending_ = true;
@@ -2449,6 +2479,7 @@ class WeType : public InputMethodEngineV2 {
     voiceToken_ = std::to_string(getpid()) + "-" +
                   std::to_string(now(CLOCK_MONOTONIC));
     voiceText_.clear();
+    voiceClientPreedit_.clear();
     voiceError_.clear();
     voicePhase_ = "recording";
     voiceLevel_ = 0;
@@ -2467,7 +2498,9 @@ class WeType : public InputMethodEngineV2 {
                       s->traditional ? "1" : "0"});
       }
     }
-    panel(ic, s);
+    if (hadClientPreedit || hadPanel || *config_.voice->showPanel ||
+        voiceStatusUntil_)
+      panel(ic, s, hadClientPreedit);
   }
   void stopVoice(bool immediate = false) {
     if (!voicePending_)
@@ -2477,16 +2510,19 @@ class WeType : public InputMethodEngineV2 {
     voicePhase_ = "recognizing";
     if (!voiceControl(immediate ? "finish" : "stop"))
       startProcess({WETYPE_VOICE, immediate ? "finish" : "stop", voiceToken_});
-    auto it = contexts_.find(voiceSession_);
-    if (it != contexts_.end())
-      if (auto *ic = it->second.get(); ic && ic->hasFocus())
-        panel(ic, ic->propertyFor(&factory_));
+    if (*config_.voice->showPanel) {
+      auto it = contexts_.find(voiceSession_);
+      if (it != contexts_.end())
+        if (auto *ic = it->second.get(); ic && ic->hasFocus())
+          panel(ic, ic->propertyFor(&factory_));
+    }
   }
   void cancelVoice(bool notify = true) {
     if (notify && voicePending_ && !voiceControl("cancel"))
       startProcess({WETYPE_VOICE, "cancel", voiceToken_});
     voicePending_ = voiceRecording_ = voiceHold_ = false;
     voiceText_.clear();
+    voiceClientPreedit_.clear();
     voiceToken_.clear();
     voicePhase_.clear();
     voiceError_.clear();
@@ -2546,16 +2582,24 @@ class WeType : public InputMethodEngineV2 {
       return;
     }
     const auto phase = wire::str(message.get(), "state");
+    const int level =
+        std::clamp<int>(wire::number(message.get(), "level"), 0, 100);
+    const bool textChanged = (text != voiceText_);
+    const bool phaseChanged = (phase != voicePhase_);
+    const bool levelBarChanged = (level / 12 != voiceLevel_ / 12);
     voicePhase_ = phase;
     voiceText_ = text;
-    voiceLevel_ = std::clamp<int>(wire::number(message.get(), "level"), 0, 100);
+    voiceLevel_ = level;
     if (phase != "recording")
       voiceRecording_ = voiceHold_ = false;
     if (phase == "final" || phase == "error" || phase == "cancelled") {
       if (phase == "final" && !text.empty() && *config_.voice->copyToClipboard)
         voiceControl("copy");
+      const bool hadClientPreedit = !voiceClientPreedit_.empty();
+      const bool hadVoicePanel = *config_.voice->showPanel;
       voicePending_ = false;
       voiceText_.clear();
+      voiceClientPreedit_.clear();
       voiceToken_.clear();
       voiceDaemonPid_ = 0;
       if (phase == "error") {
@@ -2563,14 +2607,21 @@ class WeType : public InputMethodEngineV2 {
         voiceStatusUntil_ = now(CLOCK_MONOTONIC) + 4000000;
       } else
         voicePhase_.clear();
-      panel(ic, s);
+      if (phase == "error" || hadClientPreedit || hadVoicePanel)
+        panel(ic, s);
       if (phase == "final" && !text.empty()) {
         spacingBypass_ = true;
         ic->commitString(text);
         spacingBypass_ = false;
       }
-    } else
-      panel(ic, s);
+    } else {
+      const bool showVoicePanel = *config_.voice->showPanel;
+      const bool showVoiceInline =
+          *config_.voice->inlinePreedit && inlinePreeditEnabled(ic);
+      if ((showVoiceInline && textChanged) ||
+          (showVoicePanel && (textChanged || phaseChanged || levelBarChanged)))
+        panel(ic, s);
+    }
   }
   static void clearVMenu(State *s) {
     s->vMenu = VMenu::None;
@@ -3228,7 +3279,7 @@ class WeType : public InputMethodEngineV2 {
     }
     return false;
   }
-  void panel(InputContext *ic, State *s) {
+  void panel(InputContext *ic, State *s, bool forcePreedit = false) {
     // The insertion must reach the client before its preedit is replaced.
     flushTextBatch(ic);
     const bool inlinePreedit = !s->numericPreview.empty() || inlinePreeditEnabled(ic);
@@ -3298,8 +3349,9 @@ class WeType : public InputMethodEngineV2 {
     else if (s->preedit == "v" && pendingVPrefix(s))
       aux = Text("空格打开快捷工具，继续输入英文或计算式；Enter 输入 v");
     ic->inputPanel().setAuxUp(aux);
+    const bool useClientPreedit = inlinePreedit && (!voice || *config_.voice->inlinePreedit);
     const std::string displayed =
-        voice ? voiceText_
+        voice ? (useClientPreedit ? flattenVoicePreedit(voiceText_) : voiceText_)
         : !s->numericPreview.empty() ? s->numericPreview
         : englishPreedit ? s->englishWord
         : !s->displayPreedit.empty() ? s->displayPreedit
@@ -3321,12 +3373,19 @@ class WeType : public InputMethodEngineV2 {
               ? std::min(s->displayCursor, displayed.size())
               : displayCursorForRaw(s->preedit, displayed, s->cursor));
     }
-    ic->inputPanel().setClientPreedit(inlinePreedit ? text : Text());
+    // 音量或识别阶段变化只更新状态面板，避免客户端重复插入同一段草稿。
+    const bool skipClientPreeditUpdate = voice && !forcePreedit &&
+        (useClientPreedit ? voiceClientPreedit_ == displayed : voiceClientPreedit_.empty());
+    if (!skipClientPreeditUpdate) {
+      ic->inputPanel().setClientPreedit(useClientPreedit ? text : Text());
+      if (voice)
+        voiceClientPreedit_ = useClientPreedit ? displayed : std::string{};
+    }
     // Clients without inline preedit (including some terminal setups) need
     // to see the composition in the input panel unless voice panel output is
     // explicitly suppressed for an external indicator/HUD.
     ic->inputPanel().setPreedit(
-        inlinePreedit || (voice && !showVoicePanel) ? Text() : text);
+        useClientPreedit || (voice && !showVoicePanel) ? Text() : text);
     Text status;
     if (voice && showVoicePanel)
       status.append(voicePhase_ == "polishing"
@@ -3342,7 +3401,8 @@ class WeType : public InputMethodEngineV2 {
     ic->inputPanel().setAuxDown(status);
     if (s->preedit.empty() && !englishPreedit && !s->vMode)
       ic->inputPanel().setCandidateList(nullptr);
-    ic->updatePreedit();
+    if (!skipClientPreeditUpdate)
+      ic->updatePreedit();
     ic->updateUserInterface(UserInterfaceComponent::InputPanel);
   }
   bool pollRuntimeUpdate(uint64_t time) {

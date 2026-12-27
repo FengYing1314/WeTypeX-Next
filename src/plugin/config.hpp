@@ -127,7 +127,9 @@ FCITX_CONFIGURATION(
     Option<bool> smartPolish{this, "SmartPolish", "语音智能整理", true};
     Option<bool> copyToClipboard{this, "CopyToClipboard",
                                  "识别后复制到剪贴板", true};
-    Option<bool> showPanel{this, "ShowPanel", "显示语音状态面板", true};)
+    Option<bool> showPanel{this, "ShowPanel", "显示语音状态面板", true};
+    Option<bool> inlinePreedit{this, "InlinePreedit", "在输入框预览语音",
+                               true};)
 
 FCITX_CONFIGURATION(PhraseClipboardConfig,
                     Option<bool> clipboard{this, "Clipboard",

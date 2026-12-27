@@ -83,33 +83,55 @@ updateClassicUi(const std::string &text,
   return output;
 }
 
-inline std::string candidateFontWithSize(std::string font, int size) {
+struct CandidateFont {
+  std::string family, style, size, unit, suffix;
+  bool quoted = false;
+
+  std::string description() const {
+    auto value = family + style;
+    if (!size.empty())
+      value += " " + size + unit;
+    value += suffix;
+    return quoted ? '"' + value + '"' : value;
+  }
+};
+
+inline CandidateFont parseCandidateFont(std::string font) {
+  CandidateFont result;
   font = trimAppearance(std::move(font));
-  const bool quoted =
-      font.size() >= 2 && font.front() == '"' && font.back() == '"';
-  if (quoted)
+  result.quoted = font.size() >= 2 && font.front() == '"' && font.back() == '"';
+  if (result.quoted)
     font = font.substr(1, font.size() - 2);
-  // Pango places optional variation/feature settings after the font size.
-  // Work on the original value so escaped family names and style tokens
-  // survive.
+  // Pango 的可变轴和特性位于字号之后，调整字体时原样保留。
   static const std::regex suffixExpression("[ \t]+(?=[@#])");
   static const std::regex sizeExpression(
       "(^|[ \t]+)([0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(px)?$");
+  static const std::regex styleExpression(
+      "([ \t]+((Ultra|Extra|Semi|Demi)?-?(Light|Bold|Condensed|Expanded)|"
+      "Black|Thin|Book|Normal|Regular|Medium|Heavy|Italic|Oblique|Small-Caps))+$",
+      std::regex::icase);
   std::smatch match;
-  std::string suffix, unit;
   if (std::regex_search(font, match, suffixExpression)) {
-    suffix = font.substr(match.position());
+    result.suffix = font.substr(match.position());
     font.resize(match.position());
   }
   font = trimAppearance(std::move(font));
   if (std::regex_search(font, match, sizeExpression)) {
-    unit = match[3];
+    result.size = match[2];
+    result.unit = match[3];
     font.resize(match.position());
   }
-  font = trimAppearance(std::move(font));
-  if (font.empty())
-    font = "Sans";
-  font += " " + std::to_string(size) + unit + suffix;
-  return quoted ? '"' + font + '"' : font;
+  if (std::regex_search(font, match, styleExpression)) {
+    result.style = match.str();
+    font.resize(match.position());
+  }
+  result.family = font.empty() ? "Sans" : font;
+  return result;
+}
+
+inline std::string candidateFontWithSize(std::string font, int size) {
+  auto value = parseCandidateFont(std::move(font));
+  value.size = std::to_string(size);
+  return value.description();
 }
 } // namespace wetype

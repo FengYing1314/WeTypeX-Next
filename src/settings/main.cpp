@@ -17,6 +17,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontComboBox>
 #include <QFormLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -301,6 +302,7 @@ static bool editHotword(QWidget *owner, const QJsonObject &existing = {}) {
     const auto shortcut = key->text().trimmed();
     if (text.isEmpty() || shortcut.isEmpty()) {
       QMessageBox::warning(&dialog, "常用语", "内容和输入码不能为空");
+      (text.isEmpty() ? static_cast<QWidget *>(words) : key)->setFocus();
       return;
     }
     QString error;
@@ -1005,7 +1007,8 @@ public:
   }
 };
 static bool applyClassicTheme(int mode, std::optional<int> size,
-                              bool themeChanged, QLabel *status) {
+                              bool themeChanged, QLabel *status,
+                              const QString &family = {}) {
   QString path = configDir() + "/conf/classicui.conf";
   QString backup = configDir() + "/wetype-appearance-backup.json";
   QFile file(path);
@@ -1033,9 +1036,15 @@ static bool applyClassicTheme(int mode, std::optional<int> size,
               {"UseAccentColor", "False"},
               {"PreferTextIcon", "False"}};
   }
-  if (size)
-    values["Font"] = wetype::candidateFontWithSize(
-        wetype::classicUiValue(text.toStdString(), "Font").value_or(""), *size);
+  if (size || !family.isEmpty()) {
+    auto font = wetype::parseCandidateFont(
+        wetype::classicUiValue(text.toStdString(), "Font").value_or(""));
+    if (!family.isEmpty())
+      font.family = family.toStdString();
+    if (size)
+      font.size = std::to_string(*size);
+    values["Font"] = font.description();
+  }
   text = QString::fromStdString(
       wetype::updateClassicUi(text.toStdString(), values));
   if (!writeFile(path, text.toUtf8())) {
@@ -1585,6 +1594,12 @@ int main(int argc, char **argv) {
                                settings.value("voice_show_panel"), true),
                            true, "voice_show_panel"),
                     74),
+                row("在输入框预览语音",
+                    "输入框出现重复文字或光标跳动时可关闭。最终文本仍会一次上屏。",
+                    toggle(wetype::settingBool(
+                               settings.value("voice_inline_preedit"), true),
+                           true, "voice_inline_preedit"),
+                    78),
                 row("语音智能整理", "仅原版在线识别可用",
                     polishToggle,
                     64)}));
@@ -1631,13 +1646,41 @@ int main(int argc, char **argv) {
   auto *editPhrase = new QPushButton("编辑"),
        *deletePhrase = new QPushButton("删除");
   auto *phraseButtons = new QHBoxLayout;
-  phraseButtons->addStretch();
+  auto *search = new QLineEdit;
+  search->setPlaceholderText("搜索常用语或输入码");
+  search->setAccessibleName(search->placeholderText());
+  search->setClearButtonEnabled(true);
+  search->setStyleSheet(
+      "QLineEdit{background:white;border:1px solid #dedede;border-radius:6px;padding:5px 8px;}"
+      "QLineEdit:focus{border-color:#23c891;}");
+  phraseButtons->addWidget(search, 1);
   phraseButtons->addWidget(deletePhrase);
   phraseButtons->addWidget(editPhrase);
   phraseButtons->addWidget(addPhrase);
   commonLayout->addLayout(phraseButtons);
   commonLayout->addWidget(phraseList, 1);
-  auto reloadPhrases = [phraseList, editPhrase, deletePhrase] {
+  auto validPhrase = [](QListWidgetItem *item) {
+    return item && !item->isHidden() &&
+           !item->data(Qt::UserRole).toJsonObject().value("id").toString().isEmpty();
+  };
+  auto updatePhraseActions = [=] {
+    const bool canEdit = validPhrase(phraseList->currentItem());
+    editPhrase->setEnabled(canEdit);
+    deletePhrase->setEnabled(canEdit);
+  };
+  auto filterPhrases = [=] {
+    const auto query = search->text().trimmed();
+    for (int i = 0; i < phraseList->count(); ++i) {
+      auto *item = phraseList->item(i);
+      item->setHidden(item->data(Qt::UserRole).isValid() &&
+                      !item->text().contains(query, Qt::CaseInsensitive));
+    }
+    updatePhraseActions();
+  };
+  QObject::connect(search, &QLineEdit::textChanged, phraseList, filterPhrases);
+  QObject::connect(phraseList, &QListWidget::currentItemChanged, phraseList,
+                   updatePhraseActions);
+  auto reloadPhrases = [=] {
     QString error;
     const auto result = hotwordRequest("hotword_list", {}, &error);
     phraseList->clear();
@@ -1648,12 +1691,11 @@ int main(int argc, char **argv) {
                                       phraseList);
       row->setData(Qt::UserRole, item);
     }
-    if (!error.isEmpty())
-      phraseList->addItem(error);
-    const bool hasItems = phraseList->count() > 0;
-    phraseList->setVisible(hasItems);
-    editPhrase->setVisible(hasItems);
-    deletePhrase->setVisible(hasItems);
+    if (!error.isEmpty()) {
+      auto *row = new QListWidgetItem(error, phraseList);
+      row->setFlags(Qt::NoItemFlags);
+    }
+    filterPhrases();
   };
   QObject::connect(addPhrase, &QPushButton::clicked, [&, reloadPhrases] {
     if (editHotword(&window))
@@ -1661,17 +1703,15 @@ int main(int argc, char **argv) {
   });
   QObject::connect(editPhrase, &QPushButton::clicked, [&, reloadPhrases] {
     if (auto *current = phraseList->currentItem();
-        current &&
+        validPhrase(current) &&
         editHotword(&window, current->data(Qt::UserRole).toJsonObject()))
       reloadPhrases();
   });
   QObject::connect(deletePhrase, &QPushButton::clicked, [&, reloadPhrases] {
     auto *current = phraseList->currentItem();
-    if (!current)
+    if (!validPhrase(current))
       return;
     const auto item = current->data(Qt::UserRole).toJsonObject();
-    if (item.value("id").toString().isEmpty())
-      return;
     QString error;
     hotwordRequest(
         "hotword_set",
@@ -1685,7 +1725,8 @@ int main(int argc, char **argv) {
   QObject::connect(
       phraseList, &QListWidget::itemDoubleClicked,
       [&, reloadPhrases](QListWidgetItem *item) {
-        if (editHotword(&window, item->data(Qt::UserRole).toJsonObject()))
+        if (validPhrase(item) &&
+            editHotword(&window, item->data(Qt::UserRole).toJsonObject()))
           reloadPhrases();
       });
   reloadPhrases();
@@ -1705,39 +1746,48 @@ int main(int argc, char **argv) {
   pages->addWidget(phrases.widget);
 
   auto visual = page("外观", false);
-  auto *preview =
-      new QLabel("<span style='background:#13b77a;color:white;padding:5px'>1 "
-                 "输入</span>　2 输入法　3 诗心　4 为新　5 唯心");
-  preview->setAlignment(Qt::AlignCenter);
-  preview->setFixedHeight(180);
-  preview->setStyleSheet(
-      "background:#ccefd3;border-radius:10px;font-size:18px;");
+  auto *preview = new CandidatePreview;
   visual.body->addWidget(preview);
   auto *candidateSize = new QSlider(Qt::Horizontal);
   candidateSize->setRange(10, 18);
-  const auto fontDescription =
-      appearance.value("Font")
-          .section(QRegularExpression(QStringLiteral("[ \t]+[@#]")), 0, 0)
-          .trimmed();
-  const auto fontSizeMatch =
-      QRegularExpression(
-          QStringLiteral("(?:^|[ \t])([0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:px)?$"))
-          .match(fontDescription);
+  const auto currentFont = wetype::parseCandidateFont(
+      appearance.value("Font").toStdString());
   bool fontSizeValid = false;
-  const auto fontSize = fontSizeMatch.captured(1).toDouble(&fontSizeValid);
+  const auto fontSize = QString::fromStdString(currentFont.size).toDouble(&fontSizeValid);
   candidateSize->setValue(fontSizeValid
                               ? qRound(std::clamp(fontSize, 10.0, 18.0))
                               : settings.value("candidate_size").toInt(13));
+  auto *fonts = new QFontComboBox;
+  fonts->setAccessibleName("候选字体");
+  fonts->setEditable(false);
+  fonts->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  fonts->setCurrentFont(QFont(QString::fromStdString(currentFont.family).section(',', 0, 0)));
+  auto *applyFont = greenButton("应用字体");
+  applyFont->setEnabled(false);
+  applyFont->setStyleSheet("QPushButton:disabled{background:#e7e7e7;color:#777;border-color:#e7e7e7;}");
+  auto *fontControls = new QWidget;
+  auto *fontLayout = new QHBoxLayout(fontControls);
+  fontLayout->setContentsMargins(0, 0, 0, 0);
+  fontLayout->addWidget(fonts, 1);
+  fontLayout->addWidget(applyFont);
+  fontControls->setMinimumWidth(225);
+  visual.body->addWidget(rowsCard({row("候选字体", {}, fontControls, 52)}));
   auto *sliderBox = new QWidget;
   sliderBox->setFixedHeight(120);
   auto *sliderLayout = new QVBoxLayout(sliderBox);
   sliderLayout->setContentsMargins(15, 10, 15, 8);
-  sliderLayout->addWidget(new QLabel("候选字大小"));
+  auto *sizeTitle = new QLabel;
+  sliderLayout->addWidget(sizeTitle);
   sliderLayout->addWidget(candidateSize);
-  auto *ticks =
-      new QLabel("最小　　　　　　　　　　　 默认　　　　　　　　　　　最大");
-  ticks->setObjectName("rowSubtitle");
-  sliderLayout->addWidget(ticks);
+  auto *ticks = new QHBoxLayout;
+  for (const auto *name : {"最小", "默认", "最大"}) {
+    if (ticks->count())
+      ticks->addStretch();
+    auto *label = new QLabel(name);
+    label->setObjectName("rowSubtitle");
+    ticks->addWidget(label);
+  }
+  sliderLayout->addLayout(ticks);
   auto *sliderCard = card();
   auto *sliderCardLayout = new QVBoxLayout(sliderCard);
   sliderCardLayout->setContentsMargins(0, 0, 0, 0);
@@ -1777,20 +1827,10 @@ int main(int argc, char **argv) {
   visual.body->addWidget(rowsCard(
       {row("每页候选数", "默认 5 项，可设置为 3–9 项", pageSize, 64)}));
   auto updatePreview = [=] {
-    const QStringList words{"输入", "输入法", "诗心", "为新", "唯心",
-                            "维新", "威信", "微新", "惟心"};
-    QStringList candidates;
-    for (int i = 0; i < pageSize->value(); ++i) {
-      auto text = QString::number(i + 1) +
-                  (labelStyle->currentIndex() == 1 ? ". " : "") + words[i];
-      if (!i)
-        text = "<span style='background:#13b77a;color:white;padding:5px'>" +
-               text + "</span>";
-      candidates.append(text);
-    }
-    preview->setText(candidates.join(QStringLiteral("　")));
+    preview->count = pageSize->value();
+    preview->dots = labelStyle->currentIndex() == 1;
+    preview->update();
   };
-  preview->setWordWrap(true);
   updatePreview();
   QObject::connect(pageSize, qOverload<int>(&QSpinBox::valueChanged),
                    [=](int value) {
@@ -1807,6 +1847,36 @@ int main(int argc, char **argv) {
   auto *appearanceStatus = new QLabel;
   appearanceStatus->setObjectName("rowSubtitle");
   visual.body->addWidget(appearanceStatus);
+  auto previewFont = [=] {
+    sizeTitle->setText(QString("候选字大小  %1").arg(candidateSize->value()));
+    auto font = fonts->currentFont();
+    if (currentFont.unit == "px")
+      font.setPixelSize(candidateSize->value());
+    else
+      font.setPointSize(candidateSize->value());
+    const auto style = QString::fromStdString(currentFont.style).toLower();
+    font.setBold(style.contains("bold") || style.contains("heavy") || style.contains("black"));
+    font.setItalic(style.contains("italic") || style.contains("oblique"));
+    preview->face = font;
+    preview->dark = theme->currentIndex() == 2 ||
+        (theme->currentIndex() == 0 && qApp->palette().window().color().lightness() < 128);
+    preview->update();
+  };
+  previewFont();
+  QObject::connect(fonts, &QFontComboBox::currentFontChanged, [=] {
+    previewFont();
+    applyFont->setEnabled(true);
+  });
+  QObject::connect(applyFont, &QPushButton::clicked, [=] {
+    const auto family = fonts->currentFont().family();
+    if (family.isEmpty() || family.contains(QRegularExpression(R"([\r\n\\"])"))) {
+      appearanceStatus->setText("无法使用此字体名称，请换一个字体");
+      return;
+    }
+    if (applyClassicTheme(theme->currentIndex(), std::nullopt, false,
+                          appearanceStatus, family))
+      applyFont->setEnabled(false);
+  });
   auto appliedSize = std::make_shared<int>(candidateSize->value());
   auto applySize = [=] {
     if (candidateSize->value() == *appliedSize)
@@ -1819,11 +1889,13 @@ int main(int argc, char **argv) {
   };
   QObject::connect(candidateSize, &QSlider::sliderReleased, applySize);
   QObject::connect(candidateSize, &QSlider::valueChanged, [=](int) {
+    previewFont();
     if (!candidateSize->isSliderDown())
       applySize();
   });
   QObject::connect(
       theme, qOverload<int>(&QComboBox::currentIndexChanged), [=](int index) {
+        previewFont();
         if (applyClassicTheme(index, std::nullopt, true, appearanceStatus))
           writeSetting("theme_mode", index);
       });
