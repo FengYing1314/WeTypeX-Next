@@ -60,7 +60,7 @@ def verified(root, spec, full=False):
         target = (root / 'current').resolve(strict=True)
         if target.parent != (root / 'generations').resolve() or not target.is_dir():
             raise ValueError('invalid generation')
-        record = json.loads((target / 'verified.json').read_text())
+        record = json.loads((target / 'verified.json').read_bytes())
         if record['version'] != spec['version']:
             raise ValueError('model version')
         for name, expected in spec['files'].items():
@@ -89,6 +89,19 @@ def metadata(model):
                 runtime_size=runtime['size'], runtime_bytes=sum(f['size'] for f in runtime['files'].values()))
 
 
+def downloaded_bytes(directory, specs):
+    total = 0
+    for spec in specs:
+        path = directory / (spec['sha256'] + '.part')
+        try:
+            size = path.stat().st_size
+            if not path.is_symlink() and path.is_file() and 0 < size <= spec['size']:
+                total += size
+        except FileNotFoundError:
+            continue  # 探测时下载进程可能刚完成激活并删除了缓存。
+    return total
+
+
 def status(model):
     p = profile(model)
     try:
@@ -96,12 +109,15 @@ def status(model):
         ready = True
     except RuntimeError:
         ready = False
-    parts = list((CACHE / model).glob('*.part')) + list((CACHE / 'runtime').glob('*.part'))
+    progress = downloaded_bytes(CACHE / model, [p] if 'url' in p else p['files'].values())
+    shared = downloaded_bytes(CACHE / 'runtime', [CATALOG['runtimes'][ARCH], CATALOG['vad']]) \
+        if ARCH in CATALOG['runtimes'] else 0
     present = (ROOT / 'models' / model / 'current').is_symlink()
     return dict(metadata(model), ok=True, ready=ready, version=p['version'], present=present,
                 supported=ARCH in CATALOG['runtimes'] and os.access(original.SUPPORT / 'wetypex-sherpa-voice', os.X_OK),
                 installed_bytes=sum(f['size'] for f in p['files'].values()) if ready else 0,
-                removable=present or bool(parts), downloaded_bytes=sum(f.stat().st_size for f in parts if f.is_file()))
+                removable=present or bool(progress), downloaded_bytes=progress,
+                runtime_downloaded_bytes=shared)
 
 
 def valid_url(url):

@@ -115,6 +115,11 @@ inline bool settingBool(const QJsonValue &value, bool fallback = false) {
 inline void onProcessDone(QProcess *process, QObject *owner,
                           std::function<void(int, QProcess::ExitStatus)> done) {
   auto completed = std::make_shared<bool>(false);
+  QObject::connect(process, &QProcess::stateChanged, owner,
+                   [completed](QProcess::ProcessState state) {
+                     if (state == QProcess::Starting)
+                       *completed = false;
+                   });
   auto finish = [completed, done = std::move(done)](
                     int code, QProcess::ExitStatus status) {
     if (!std::exchange(*completed, true))
