@@ -34,9 +34,20 @@ sudo pacman -U ./fcitx5-wetypex-<版本>-<修订>-x86_64.pkg.tar.zst
 
 Pacman 从已配置的仓库解析依赖，包括 Fcitx5、LibIME、Qt 6、Bubblewrap、PipeWire、FFmpeg、libc++、curl、json-c、libnotify、Polkit，以及显示微信表情原图所需的 fontconfig、fontTools 和 Pillow。发布包按 makepkg 解析出的实际 OpenSSL SONAME 记录依赖，因此只能安装在提供相同 OpenSSL ABI 的系统上。系统库落后于发布包时，请先升级系统，或用[本仓库的 Arch 构建文件](distribution.md#构建全部格式)在本机编译。
 
-目前尚未上架 AUR。也可从[项目软件源](https://fengying1314.github.io/WeTypeX-Next/)下载 `fcitx5-wetypex-next-bin` 构建文件及其签名，验签后用 `makepkg -si` 安装。该包和 `fcitx5-wetypex` 互斥，原版核心仍可在设置中升级和回退。
-
 原生包按需要使用 `qemu-user`，Arch 包将其列为可选依赖；Flatpak 扩展自带当前架构的兼容执行器。输入和语音按各自需要的 CPU 指令集分别选择执行方式，见 [CPU 指令集与兼容执行](architecture.md#cpu-指令集与兼容执行)。
+
+### AUR
+
+以下两个软件包均支持 x86_64 和 aarch64，由社区维护，跟随正式版更新。
+
+- [fcitx5-wetypex-next-bin](https://aur.archlinux.org/packages/fcitx5-wetypex-next-bin)：使用 Releases 中的预编译包，无需本地编译。
+- [fcitx5-wetypex-next](https://aur.archlinux.org/packages/fcitx5-wetypex-next)：使用正式版源码在本机编译。
+
+两个软件包互斥，且均与 `fcitx5-wetypex` 冲突，选择其中一个安装即可。
+
+通过 AUR 安装时，适配层由系统包管理器更新，原版核心仍可在设置中升级和回退。
+
+也可从[项目软件源](https://fengying1314.github.io/WeTypeX-Next/)下载 `fcitx5-wetypex-next-bin` 构建文件及其签名，验签后用 `makepkg -si` 安装。
 
 ## Debian 与 Ubuntu
 
