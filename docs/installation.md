@@ -45,7 +45,7 @@ Pacman 从已配置的仓库解析依赖，包括 Fcitx5、LibIME、Qt 6、Bubbl
 
 两个软件包互斥，且均与 `fcitx5-wetypex` 冲突，选择其中一个安装即可。
 
-通过 AUR 安装时，适配层由系统包管理器更新，原版核心仍可在设置中升级和回退。
+通过 AUR 安装后，请使用 `paru`、`yay` 等 AUR 助手更新适配层。原版核心仍可在设置中升级和回退。
 
 也可从[项目软件源](https://fengying1314.github.io/WeTypeX-Next/)下载 `fcitx5-wetypex-next-bin` 构建文件及其签名，验签后用 `makepkg -si` 安装。
 
