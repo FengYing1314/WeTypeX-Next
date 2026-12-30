@@ -90,6 +90,23 @@ WeTypeX 插件 ────────── 候选、预编辑、快捷键、�
 
 ### Arch Linux
 
+可以通过 AUR 安装，支持 x86_64 和 aarch64：
+
+| 软件包 | 安装方式 |
+| --- | --- |
+| [fcitx5-wetypex-next-bin](https://aur.archlinux.org/packages/fcitx5-wetypex-next-bin) | 使用上游预编译包 |
+| [fcitx5-wetypex-next](https://aur.archlinux.org/packages/fcitx5-wetypex-next) | 从源码编译 |
+
+```bash
+# 二进制包
+paru -S fcitx5-wetypex-next-bin
+
+# 或从源码编译
+paru -S fcitx5-wetypex-next
+```
+
+也可以从 Releases 下载对应架构的软件包安装：
+
 ```bash
 sudo pacman -U ./fcitx5-wetypex-3.0.4.702-2-x86_64.pkg.tar.zst   # ARM64: ...-aarch64.pkg.tar.zst
 ```
