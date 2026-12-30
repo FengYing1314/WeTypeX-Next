@@ -1,0 +1,53 @@
+name: AUR 二进制包试跑
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/aur-dry-run.yml
+      - packaging/aur/**
+      - tools/prepare_distribution.py
+      - tools/publish_release.py
+      - tools/update_upstream.py
+  workflow_dispatch:
+  push:
+    branches: ['ci/aur-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aur-dry-run-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    if: github.event_name != 'push' || github.event.repository.fork
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            image: archlinux:base-devel@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: menci/archlinuxarm@sha256:4bf586efc126560618f26d1b3b9f3ea42af2da2b23f2738594e92858beecc6ef
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 用上游最新正式版验证当前分支的打包模板
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export GITHUB_REPOSITORY=FengYing1314/WeTypeX-Next
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          python3 tools/prepare_distribution.py "$tag" dist/channels
+          test -s dist/channels/commit
+      - name: 原生构建、检查冲突并安装
+        run: |
+          docker run --rm -v "$PWD/dist/channels:/input:ro" \
+            -v "$PWD/packaging/aur/test.sh:/test.sh:ro" \
+            "${{ matrix.image }}" bash /test.sh "${{ matrix.arch }}"
