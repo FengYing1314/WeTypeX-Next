@@ -10,6 +10,7 @@ import os
 import pathlib
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,9 @@ import urllib.request
 
 CURRENT_VERSION = "@PROJECT_VERSION@"
 CURRENT_PACKAGE_RELEASE = "@WETYPE_PACKAGE_RELEASE@"
+PACKAGE_NAME = "@WETYPE_NATIVE_PACKAGE_NAME@"
+OLD_PACKAGE_NAME = "fcitx5-wetypex"
+NEW_PACKAGE_NAME = "fcitx5-wetypex-next"
 RELEASE_API = os.environ.get(
     "WETYPE_UPDATE_API",
     "https://api.github.com/repos/FengYing1314/WeTypeX-Next/releases?per_page=100",
@@ -100,11 +104,12 @@ def download_package(url, target):
 
 
 def package_version(name):
+    version = r'(\d+\.\d+\.\d+\.\d+-\d+)'
     match = re.fullmatch(
-        r'fcitx5-wetypex(?:-legacy)?[-_](\d+\.\d+\.\d+\.\d+-\d+)'
-        r'(?:_(?:amd64|arm64)\.deb|\.(?:x86_64|aarch64)\.rpm|'
-        r'-(?:x86_64|aarch64)\.pkg\.tar\.zst)', name)
-    return version_tuple(match[1]) if match else None
+        rf'(?:{OLD_PACKAGE_NAME}|{NEW_PACKAGE_NAME})(?:'
+        rf'(?:-legacy)?_{version}_(?:amd64|arm64)\.deb|'
+        rf'-{version}(?:\.(?:x86_64|aarch64)\.rpm|-(?:x86_64|aarch64)\.pkg\.tar\.zst))', name)
+    return version_tuple(match[1] or match[2]) if match else None
 
 
 def retire_package(root, state, installed):
@@ -147,26 +152,31 @@ def select_asset(assets, family, release):
         return None
     arm = architecture in ('aarch64', 'arm64')
     native, deb = ('aarch64', 'arm64') if arm else ('x86_64', 'amd64')
-    exact = re.escape(release.lstrip('v'))
-    patterns = {
-        "arch": re.compile(rf"^fcitx5-wetypex-{exact}-{native}\.pkg\.tar\.zst$"),
-        "debian": re.compile(rf"^fcitx5-wetypex_{exact}_{deb}\.deb$"),
-        "fedora": re.compile(rf"^fcitx5-wetypex-{exact}\.{native}\.rpm$"),
-    }
-    pattern = patterns.get(family)
+    version = release.lstrip('v')
+    suffix = {
+        "arch": f"-{version}-{native}.pkg.tar.zst",
+        "debian": f"_{version}_{deb}.deb",
+        "fedora": f"-{version}.{native}.rpm",
+    }.get(family)
     if family == "debian":
         try:
             glibc = tuple(int(part) for part in os.confstr("CS_GNU_LIBC_VERSION").split()[-1].split("."))
         except (OSError, ValueError, AttributeError):
             glibc = ()
         if glibc and glibc < (2, 35):
-            pattern = re.compile(rf"^fcitx5-wetypex-legacy_{exact}_{deb}\.deb$")
-    if not pattern:
+            suffix = '-legacy' + suffix
+    if not suffix:
         return None
-    return next(
-        (asset for asset in assets if available_asset(asset) and pattern.fullmatch(asset['name'])),
-        None,
-    )
+    # 过渡版优先选新包。完成迁移后只接受新包，避免后续更新切回旧包名。
+    names = (NEW_PACKAGE_NAME,)
+    if PACKAGE_NAME == OLD_PACKAGE_NAME:
+        names += (OLD_PACKAGE_NAME,)
+    for name in names:
+        asset = next((asset for asset in assets if available_asset(asset) and
+                      asset['name'] == name + suffix), None)
+        if asset:
+            return asset
+    return None
 
 
 def select_release(payload, family):
@@ -238,7 +248,17 @@ def notify_and_offer_install(package, version, family):
     pkexec = shutil.which("pkexec")
     can_install = bool(manager and pkexec)
     details = f"WeTypeX-Next {version} 已下载。\n已校验软件包：{package}\n"
-    manual = details + "请用系统包管理器手动安装。"
+    manual_instruction = "请用系统包管理器手动安装。"
+    if PACKAGE_NAME == OLD_PACKAGE_NAME and package.name.startswith(
+            (NEW_PACKAGE_NAME + '-', NEW_PACKAGE_NAME + '_')):
+        details += (f"本次更新将软件包更名为 {NEW_PACKAGE_NAME}。"
+                    "原有配置、词库和配对身份可继续使用。安装后请重启 Fcitx5。\n")
+        if family == 'arch':
+            # 非交互 pacman 会拒绝移除冲突的旧包，首次更名时请用户明确确认。
+            can_install = False
+            manual_instruction = (f"请在终端执行 sudo pacman -U {shlex.quote(str(package))}，"
+                                  "并确认替换旧软件包。")
+    manual = details + manual_instruction
     body = details + "是否现在安装？" if can_install else manual
     notify = shutil.which("notify-send")
     actions = False
@@ -291,11 +311,11 @@ def notify_and_offer_install(package, version, family):
 
 
 def apt_update_candidate():
-    """Read the local APT index for the installed Debian variant."""
+    """Read the local APT index for the Debian variant matching this package identity."""
     environment = dict(os.environ, LC_ALL='C')
     if not all(shutil.which(tool) for tool in ('apt-cache', 'dpkg-query', 'dpkg')):
         return None
-    for name in ('fcitx5-wetypex', 'fcitx5-wetypex-legacy'):
+    for name in (PACKAGE_NAME, PACKAGE_NAME + '-legacy'):
         installed = subprocess.run(
             ['dpkg-query', '-W', '-f=${Status}\t${Version}', name],
             env=environment, capture_output=True, text=True, timeout=5)
