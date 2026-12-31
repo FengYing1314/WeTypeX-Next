@@ -9,27 +9,37 @@
 - 主密钥指纹为 `7DF4 8F89 0CA6 B6EA 4267 B43C D3B6 E713 91B0 1B15`。
 - 签名子密钥指纹为 `C4B9 830D D0B6 5895 2ACB 9325 A575 D0F7 09E1 E97E`。部分 DNF 版本会显示这个指纹。
 
-APT 的 `stable` 和 `legacy` 使用相同包名，请按下表只选一种。RPM 仓库中的包附有签名，文件散列与 Release 中的未签名版本不同。
+APT 的 `stable` 和 `legacy` 都提供 `fcitx5-wetypex-next`，按下表只选择一种。RPM 仓库中的包附有签名，文件散列与 Release 中的未签名版本不同。
 
 ## 选择发行格式
 
-WeTypeX-Next 支持 x86-64 和 ARM64。请按发行版和 CPU 架构选择[最新正式版](https://github.com/FengYing1314/WeTypeX-Next/releases/latest)中的安装包，也可[从源码构建](#从源码构建)。
+从 [Releases](https://github.com/FengYing1314/WeTypeX-Next/releases/latest) 下载时，按发行版和 CPU 架构选择文件，再用同页的 `SHA256SUMS` 核对下载。x86-64 的 deb 使用 `amd64`，其余原生包使用 `x86_64`。ARM64 的 deb 使用 `arm64`，其余原生包使用 `aarch64`。
 
 | 格式 | 文件名形式 | 构建基线 | 适用系统 |
 | --- | --- | --- | --- |
-| Arch 软件包 | `fcitx5-wetypex-<版本>-<修订>-{x86_64,aarch64}.pkg.tar.zst` | 当前 Arch Linux / Arch Linux ARM 仓库 | Arch Linux 及其滚动衍生版 |
-| 标准 deb | `fcitx5-wetypex_<版本>-<修订>_{amd64,arm64}.deb` | Ubuntu 22.04：glibc 2.35、OpenSSL 3、Qt5、Fcitx5 5.0.14 | Ubuntu 22.04、24.04、26.04，Debian 12、13 |
-| legacy deb | `fcitx5-wetypex-legacy_<版本>-<修订>_{amd64,arm64}.deb` | Ubuntu 20.04：glibc 2.31、Qt 5.12 | Ubuntu 20.04 及同基线系统，需要稳定版 Fcitx5 框架 |
-| rpm | `fcitx5-wetypex-<版本>-<修订>.{x86_64,aarch64}.rpm` | Fedora 40，Qt6 | Fedora 及兼容的 RPM 发行版 |
+| Arch 软件包 | `fcitx5-wetypex-next-<版本>-<修订>-{x86_64,aarch64}.pkg.tar.zst` | 当前 Arch Linux / Arch Linux ARM 仓库 | Arch Linux 及其滚动衍生版 |
+| 标准 deb | `fcitx5-wetypex-next_<版本>-<修订>_{amd64,arm64}.deb` | Ubuntu 22.04：glibc 2.35、OpenSSL 3、Qt5、Fcitx5 5.0.14 | Ubuntu 22.04、24.04、26.04，Debian 12、13 |
+| legacy deb | `fcitx5-wetypex-next-legacy_<版本>-<修订>_{amd64,arm64}.deb` | Ubuntu 20.04：glibc 2.31、Qt 5.12 | Ubuntu 20.04 及同基线系统，需要稳定版 Fcitx5 框架 |
+| rpm | `fcitx5-wetypex-next-<版本>-<修订>.{x86_64,aarch64}.rpm` | Fedora 40，Qt6 | Fedora 及兼容的 RPM 发行版 |
 | 便携归档 | `fcitx5-wetypex-<版本>-<修订>-linux-{x86_64,aarch64}.tar.zst` | 与标准 deb 相同的 `/usr` 布局 | 已自行准备依赖的系统 |
-| Nix flake | `packages.<system>.fcitx5-wetypex` | 跟随系统 Nixpkgs | NixOS 与使用 Nix 的系统 |
+| Nix flake | `packages.<system>.fcitx5-wetypex-next` | 跟随系统 Nixpkgs | NixOS 与使用 Nix 的系统 |
 
-`<版本>` 与默认原版输入核心版本一致，`<修订>` 是适配层的打包修订号。所有格式都只包含适配层；原版运行时在[首次设置](#首次设置)时下载到用户目录。
+`<版本>` 与默认原版输入核心版本一致，`<修订>` 是适配层的打包修订号。执行下文的安装命令时，把引号中的示例文件名替换成实际下载的文件名。各格式都分发开源适配层，原版运行时在[首次设置](#首次设置)时下载到用户目录。
+
+## 从旧包名迁移
+
+原生 Arch、deb 和 rpm 包从 `3.0.4.702-4` 起使用 `fcitx5-wetypex-next`。Fcitx5 继续使用原来的 **WeTypeX** 输入法标识，用户目录中的配置、词库、运行时和配对可以沿用。
+
+- **通过 GitHub Release 安装**。旧包名的 `3.0.4.702-3` 是过渡版。先升级到过渡版并[重启 Fcitx5](#重启-fcitx5)，再按更新提示安装新包。也可直接从 Release 下载对应架构的新包并安装。Arch 换包时请按终端提示确认替换旧包。
+- **使用项目软件源**。Arch 或 Fedora 可先按平常方式更新系统，或显式安装 `fcitx5-wetypex-next`。Debian 或 Ubuntu 请先 `sudo apt update`，再 `sudo apt install fcitx5-wetypex-next`。Ubuntu 20.04 继续使用 `legacy` 软件源。
+- **使用 AUR、Nix 或 Flatpak**。继续通过各自的安装渠道更新。AUR 源码包与项目 Pacman 软件源中的预编译包同名，见 [AUR](#aur)。
+
+从原项目或其他维护分支切换时，请手动安装 WeTypeX-Next 的新包。替换旧包后[重启 Fcitx5](#重启-fcitx5)，在原有输入法列表里切到 **WeTypeX**，并检查设置、词库和配对状态。已有兼容运行时可继续使用。
 
 ## Arch Linux
 
 ```bash
-sudo pacman -U ./fcitx5-wetypex-<版本>-<修订>-x86_64.pkg.tar.zst
+sudo pacman -U './fcitx5-wetypex-next-<版本>-<修订>-x86_64.pkg.tar.zst'
 ```
 
 Pacman 从已配置的仓库解析依赖，包括 Fcitx5、LibIME、Qt 6、Bubblewrap、PipeWire、FFmpeg、libc++、curl、json-c、libnotify、Polkit，以及显示微信表情原图所需的 fontconfig、fontTools 和 Pillow。发布包按 makepkg 解析出的实际 OpenSSL SONAME 记录依赖，因此只能安装在提供相同 OpenSSL ABI 的系统上。系统库落后于发布包时，请先升级系统，或用[本仓库的 Arch 构建文件](distribution.md#构建全部格式)在本机编译。
@@ -43,7 +53,7 @@ Pacman 从已配置的仓库解析依赖，包括 Fcitx5、LibIME、Qt 6、Bubbl
 - [fcitx5-wetypex-next-bin](https://aur.archlinux.org/packages/fcitx5-wetypex-next-bin)：使用 Releases 中的预编译包，无需本地编译。
 - [fcitx5-wetypex-next](https://aur.archlinux.org/packages/fcitx5-wetypex-next)：使用正式版源码在本机编译。
 
-两个软件包互斥，且均与 `fcitx5-wetypex` 冲突，选择其中一个安装即可。
+两个软件包互斥，也与旧包 `fcitx5-wetypex` 冲突，选择其中一个安装即可。启用项目 Pacman 软件源时，同名的 `fcitx5-wetypex-next` 可能从该软件源升级为预编译版本。希望继续使用 AUR 源码构建时，请使用 AUR 渠道安装和更新。
 
 通过 AUR 安装后，请使用 `paru`、`yay` 等 AUR 助手更新适配层。原版核心仍可在设置中升级和回退。
 
@@ -54,7 +64,7 @@ Pacman 从已配置的仓库解析依赖，包括 Fcitx5、LibIME、Qt 6、Bubbl
 ### 标准 deb
 
 ```bash
-sudo apt install ./fcitx5-wetypex_<版本>-<修订>_amd64.deb
+sudo apt install './fcitx5-wetypex-next_<版本>-<修订>_amd64.deb'
 ```
 
 标准 deb 在 Ubuntu 22.04 上用 glibc 2.35、OpenSSL 3、Qt5 和稳定版 Fcitx5 构建，CI 在 Ubuntu 22.04、24.04、26.04 与 Debian 12、13 容器中安装它并启动网络诊断和设置窗口。软件包显式依赖 LLVM unwinder（`llvm-libunwind1` 或 `libunwind-x.y`），Ubuntu 26.04 会自动安装 `llvm-libunwind1`。
@@ -66,7 +76,7 @@ sudo apt install ./fcitx5-wetypex_<版本>-<修订>_amd64.deb
 Ubuntu 20.04 和其他 glibc 2.31 系统使用独立的 legacy 包：
 
 ```bash
-sudo apt install ./fcitx5-wetypex-legacy_<版本>-<修订>_amd64.deb
+sudo apt install './fcitx5-wetypex-next-legacy_<版本>-<修订>_amd64.deb'
 ```
 
 安装前需要稳定版框架：
@@ -84,7 +94,7 @@ legacy 包的网络传输组件私有静态链接 OpenSSL 3，系统继续使用
 ## Fedora 与兼容的 RPM 发行版
 
 ```bash
-sudo dnf install ./fcitx5-wetypex-<版本>-<修订>.x86_64.rpm
+sudo dnf install './fcitx5-wetypex-next-<版本>-<修订>.x86_64.rpm'
 ```
 
 RPM 以 Fedora 40 为构建基线，使用 Qt6 和 LayerShellQt。FFmpeg 等依赖可能来自发行版需要单独启用的附加仓库。
@@ -92,14 +102,14 @@ RPM 以 Fedora 40 为构建基线，使用 Qt6 和 LayerShellQt。FFmpeg 等依�
 ## 便携归档
 
 ```bash
-sudo tar --zstd -C / -xf ./fcitx5-wetypex-<版本>-<修订>-linux-x86_64.tar.zst
+sudo tar --zstd -C / -xf './fcitx5-wetypex-<版本>-<修订>-linux-x86_64.tar.zst'
 ```
 
-便携归档不经过包管理器解析依赖，适合已经具备标准 deb 同等运行环境的系统。适配层自动更新器按发行版类型下载 Arch、deb 或 rpm 软件包，便携归档的升级请手动解压新版本。
+便携归档会写入系统的 `/usr`，适合已经具备标准 deb 同等运行环境的系统。依赖由用户准备，升级时手动解压新归档。适配层更新器按发行版提供 Arch、deb 或 rpm 包，也可通过相应包管理器切换安装方式。
 
 ## NixOS
 
-Flake 提供 `packages.x86_64-linux.fcitx5-wetypex`、`packages.aarch64-linux.fcitx5-wetypex` 和各架构的 `default` 别名。在系统 flake 中加入 input，并让它跟随系统的 Nixpkgs，以匹配 Fcitx5 插件 ABI：
+Flake 提供 `packages.x86_64-linux.fcitx5-wetypex-next`、`packages.aarch64-linux.fcitx5-wetypex-next` 和各架构的 `default` 别名。旧属性 `fcitx5-wetypex` 仍可使用。在系统 flake 中加入 input，并让它跟随系统的 Nixpkgs，以匹配 Fcitx5 插件 ABI。
 
 ```nix
 inputs.wetypex = {
@@ -120,7 +130,7 @@ outputs = { nixpkgs, wetypex, ... }: {
           enable = true;
           type = "fcitx5";
           fcitx5.addons = [
-            wetypex.packages.${pkgs.stdenv.hostPlatform.system}.fcitx5-wetypex
+            wetypex.packages.${pkgs.stdenv.hostPlatform.system}.fcitx5-wetypex-next
           ];
         };
       })
@@ -129,7 +139,7 @@ outputs = { nixpkgs, wetypex, ... }: {
 };
 ```
 
-也可通过默认 overlay 使用 `pkgs.fcitx5-wetypex`，让包直接跟随当前系统的 Nixpkgs 和其他 overlays：
+也可通过默认 overlay 使用 `pkgs.fcitx5-wetypex-next`，让包直接跟随当前系统的 Nixpkgs 和其他 overlays。
 
 ```nix
 { pkgs, ... }: {
@@ -137,7 +147,7 @@ outputs = { nixpkgs, wetypex, ... }: {
   i18n.inputMethod = {
     enable = true;
     type = "fcitx5";
-    fcitx5.addons = [ pkgs.fcitx5-wetypex ];
+    fcitx5.addons = [ pkgs.fcitx5-wetypex-next ];
   };
 }
 ```
@@ -160,7 +170,7 @@ Nix 包支持通过 `.override` 调整以下参数：
 示例：
 
 ```nix
-(wetypex.packages.${pkgs.stdenv.hostPlatform.system}.fcitx5-wetypex.override {
+(wetypex.packages.${pkgs.stdenv.hostPlatform.system}.fcitx5-wetypex-next.override {
   enableAI = false;
   enableVoice = false;
   enableWeTypeTheme = false;
@@ -181,7 +191,7 @@ Nix 包支持通过 `.override` 调整以下参数：
 
 Nix 包的安装路径、动态库、证书、DNS 配置、时区数据和 Bubblewrap 沙箱均已适配 Nix store。适配层由 flake 锁文件管理：更新 input 后重新构建系统即可升级，内置的适配层软件包更新器在 Nix 构建中关闭。用户目录中的原版运行时照常通过 `fcitx5-wetypex-setup` 和设置界面更新，见[运行时更新、回退与清理](runtime-updates.md)。
 
-在源码仓库中可运行 `nix build .#fcitx5-wetypex` 单独构建。`nix flake check` 和 CI 在 x86-64 与 ARM64 上构建默认、全关闭、仅语音、仅 AI 四种组合。正式源码压缩包也包含 `flake.nix`、`flake.lock` 和 `nix/`。
+在源码仓库中可运行 `nix build .#fcitx5-wetypex-next` 单独构建。`nix flake check` 和 CI 在 x86-64 与 ARM64 上构建默认、全关闭、仅语音、仅 AI 四种组合。正式源码压缩包也包含 `flake.nix`、`flake.lock` 和 `nix/`。
 
 ## 从源码构建
 
@@ -209,16 +219,19 @@ sudo cmake --install build
 
 ## 首次设置
 
-软件包安装完成时会在终端打印以下步骤，并链接到本文。请以日常使用输入法的用户身份（不使用 `sudo`）准备原版运行时：
+原生安装请按以下步骤设置。使用 Flatpak 版 Fcitx5 时，请按[扩展安装说明](flatpak.md#安装和首次设置)在父应用中操作。
+
+1. [重启 Fcitx5](#重启-fcitx5)，让它加载插件。
+2. 打开 Fcitx5 配置工具，将 **WeTypeX** 添加到当前输入法列表。Arch 上缺少配置工具时可安装 `fcitx5-configtool`。
+3. 打开 **WeTypeX-Next 设置 → 升级和反馈 → 下载并更新原版核心**。请先阅读并接受[微信输入法软件许可及服务协议](https://z.weixin.qq.com/web/agreement)，再继续下载。
+
+也可用终端以日常桌面用户身份下载，无需 `sudo`。
 
 ```bash
 fcitx5-wetypex-setup --download --accept-upstream-license
-fcitx5-wetypex-setup --check --transport
 ```
 
-`--accept-upstream-license` 表示你已阅读并同意微信输入法的上游许可。第一条命令从官方下载服务获取兼容清单默认档案所需的官方 ZIP，校验 SHA-256，并为本机架构准备运行时。第二条命令启动原版核心并测试本地 TLS 传输，以状态 0 退出、报告 `core_ready: true` 即表示准备完成。离线导入、指定版本和输出说明见[运行时更新、回退与清理](runtime-updates.md)。
-
-随后[重启 Fcitx5](#重启-fcitx5)，让它加载新插件，再在 `fcitx5-configtool` 中添加 **WeTypeX**。
+`--accept-upstream-license` 表示你已阅读并同意微信输入法的上游许可。命令从官方下载服务获取所需的 ZIP，校验 SHA-256，并为本机架构准备运行时。可运行 `fcitx5-wetypex-setup --check --transport` 检查核心和本地传输，退出状态为 0 且报告 `core_ready: true` 即表示检查通过。离线导入和输出说明见[运行时更新、回退与清理](runtime-updates.md)。
 
 ## 重启 Fcitx5
 

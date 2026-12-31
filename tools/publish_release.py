@@ -17,8 +17,8 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from update_upstream import (api, optional_api, pages, release_files,
-                             release_version, verify_release_directory)
+from update_upstream import (api, optional_api, pages, release_files, release_version,
+                             source_package_name, verify_release_directory)
 
 SOURCE_ROOTS = frozenset(('CMakeLists.txt', 'README.md', 'LICENSE', 'NOTICE',
     'CONTRIBUTING.md', 'SECURITY.md', '.dockerignore', '.editorconfig',
@@ -59,8 +59,9 @@ def find_release(tag):
     return matches[0] if matches else None
 
 
-def target_commit(tag):
-    release_files(tag)
+def release_source(tag):
+    if not tag.startswith('v') or not release_version(tag):
+        raise ValueError('invalid adapter release tag')
     target = get('/git/ref/tags/' + tag)['object']
     for _ in range(5):
         if target['type'] == 'commit':
@@ -82,7 +83,7 @@ def target_commit(tag):
     revision = re.search(r'^pkgrel=(\d+)$', values['packaging/PKGBUILD.in'], re.M)
     if not version or not revision or tag != 'v' + version[1] + '-' + revision[1]:
         raise ValueError('tag does not match the source package version')
-    return sha
+    return sha, source_package_name(values['packaging/PKGBUILD.in'])
 
 
 def digest(path):
@@ -120,7 +121,7 @@ def download_api(path, output, limit, accept='application/octet-stream'):
             output.write(block)
 
 
-def checksums(data, tag):
+def checksums(data, expected_files):
     if len(data) > 32768:
         raise ValueError('release checksum manifest exceeds its size limit')
     result = {}
@@ -129,7 +130,7 @@ def checksums(data, tag):
         if not match or match[2] in result:
             raise ValueError('invalid or duplicate release checksum entry')
         result[match[2]] = match[1]
-    if result.keys() != release_files(tag) - {'SHA256SUMS'}:
+    if result.keys() != expected_files - {'SHA256SUMS'}:
         raise ValueError('release checksum manifest has the wrong artifact set')
     return result
 
@@ -163,7 +164,7 @@ def verify_source(archive, sha, tag):
         raise ValueError('source archive is incomplete')
 
 
-def recover(run_id, tag, sha, output, cache):
+def recover(run_id, tag, sha, package_name, output, cache):
     run = get('/actions/runs/' + str(run_id))
     repository = os.environ['GITHUB_REPOSITORY'].lower()
     if (run['path'] != '.github/workflows/release.yml' or
@@ -195,6 +196,7 @@ def recover(run_id, tag, sha, output, cache):
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError('artifact recovery needs an empty destination')
+    expected_files = release_files(tag, package_name)
     found = set()
     proofs = set()
     total = 0
@@ -249,28 +251,28 @@ def recover(run_id, tag, sha, output, cache):
                         raise ValueError('package source provenance does not match the tag')
                     proofs.add(path.name)
                     continue
-                if path.name not in release_files(tag) or path.name in found:
+                if path.name not in expected_files or path.name in found:
                     raise ValueError('unexpected or duplicate release artifact file: ' + row.filename)
                 found.add(path.name)
                 with source.open(row) as stream, (output / path.name).open('wb') as target:
                     while block := stream.read(1024 * 1024):
                         target.write(block)
-    required = release_files(tag)
+    required = expected_files
     if names != [full_name]:
         if proofs != PROVENANCE:
             raise ValueError('both architectures need matching source provenance')
-        required -= {'SHA256SUMS'}
+        required = expected_files - {'SHA256SUMS'}
     if found != required:
         raise ValueError('release artifact set is incomplete')
     if 'SHA256SUMS' in found:
-        for name, expected in checksums((output / 'SHA256SUMS').read_bytes(), tag).items():
+        for name, expected in checksums((output / 'SHA256SUMS').read_bytes(), expected_files).items():
             if digest(output / name) != expected:
                 raise ValueError('package checksum mismatch: ' + name)
     print('Verifying source archive against the immutable tag', flush=True)
     verify_source(output / ('fcitx5-wetypex-' + tag[1:].rsplit('-', 1)[0] + '.tar.gz'), sha, tag)
     print('Verifying both architectures and all package formats', flush=True)
-    verify_release_directory(output, tag)
-    return {'run': run_id, 'source': sha, 'files': len(release_files(tag))}
+    verify_release_directory(output, tag, package_name)
+    return {'run': run_id, 'source': sha, 'files': len(expected_files)}
 
 
 def read_asset(asset):
@@ -286,11 +288,12 @@ def read_asset(asset):
     return data
 
 
-def remote_manifest(release, tag):
+def remote_manifest(release, tag, package_name):
     assets = {row['name']: row for row in release['assets']}
-    if not release_files(tag) <= assets.keys():
+    expected_files = release_files(tag, package_name)
+    if not expected_files <= assets.keys():
         return None
-    expected = checksums(read_asset(assets['SHA256SUMS']), tag)
+    expected = checksums(read_asset(assets['SHA256SUMS']), expected_files)
     for name, value in expected.items():
         row = assets[name]
         if row['size'] <= 0:
@@ -303,11 +306,12 @@ def remote_manifest(release, tag):
     return expected
 
 
-def publish(directory, tag, sha, dry_run):
+def publish(directory, tag, sha, package_name, dry_run):
     release = find_release(tag)
-    local = checksums((directory / 'SHA256SUMS').read_bytes(), tag)
+    expected_files = release_files(tag, package_name)
+    local = checksums((directory / 'SHA256SUMS').read_bytes(), expected_files)
     if release and not release['draft']:
-        if release['prerelease'] or remote_manifest(release, tag) is None:
+        if release['prerelease'] or remote_manifest(release, tag, package_name) is None:
             raise ValueError('an existing public release is incomplete; refusing to replace its assets')
         source_name = 'fcitx5-wetypex-' + tag[1:].rsplit('-', 1)[0] + '.tar.gz'
         source_asset = next(row for row in release['assets'] if row['name'] == source_name)
@@ -319,13 +323,13 @@ def publish(directory, tag, sha, dry_run):
         return
     if dry_run:
         try:
-            staged_matches = release is not None and remote_manifest(release, tag) == local
+            staged_matches = release is not None and remote_manifest(release, tag, package_name) == local
         except ValueError:
             staged_matches = False
         print(json.dumps({'tag': tag, 'action': 'validated_draft',
                           'id': release['id'] if release else None, 'source': sha,
                           'uploaded_files_match': staged_matches,
-                          'files': len(release_files(tag))}))
+                          'files': len(expected_files)}))
         return
     if not release:
         try:
@@ -351,7 +355,7 @@ def publish(directory, tag, sha, dry_run):
             retry(lambda: gh('release', 'upload', tag, directory / name, '--clobber',
                              '--repo', os.environ['GITHUB_REPOSITORY']))
     staged = get('/releases/' + str(release_id))
-    if remote_manifest(staged, tag) != local or target_commit(tag) != sha:
+    if remote_manifest(staged, tag, package_name) != local or release_source(tag) != (sha, package_name):
         raise ValueError('uploaded release differs from the verified packages or tag')
     newer = any(not row['draft'] and not row['prerelease'] and row['tag_name'] != tag and
                 release_version(row['tag_name']) > release_version(tag)
@@ -359,9 +363,9 @@ def publish(directory, tag, sha, dry_run):
     retry(lambda: api('/releases/' + str(release_id), 'PATCH',
                       dict(draft=False, prerelease=False, make_latest='false' if newer else 'legacy')))
     final = get('/releases/' + str(release_id))
-    if final['draft'] or final['prerelease'] or remote_manifest(final, tag) != local:
+    if final['draft'] or final['prerelease'] or remote_manifest(final, tag, package_name) != local:
         raise ValueError('published release failed its final verification')
-    print(json.dumps({'tag': tag, 'action': 'published', 'id': release_id, 'files': len(release_files(tag))}))
+    print(json.dumps({'tag': tag, 'action': 'published', 'id': release_id, 'files': len(expected_files)}))
 
 
 def main():
@@ -372,11 +376,11 @@ def main():
     parser.add_argument('--artifact-cache', type=Path, help='Reuse only SHA-256 verified artifact ZIP files')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
-    sha = target_commit(args.tag)
-    result = recover(args.run, args.tag, sha, args.directory,
+    sha, package_name = release_source(args.tag)
+    result = recover(args.run, args.tag, sha, package_name, args.directory,
                      args.artifact_cache or args.directory.parent / 'release-artifact-cache')
     print(json.dumps(result))
-    publish(args.directory, args.tag, sha, args.dry_run)
+    publish(args.directory, args.tag, sha, package_name, args.dry_run)
 
 
 if __name__ == '__main__':

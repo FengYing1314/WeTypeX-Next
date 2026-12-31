@@ -92,7 +92,7 @@ fcitx5-wetypex-setup --update --version <版本> --download --accept-upstream-li
 
 ## 自动更新
 
-设置“升级和反馈”页中的“有新版本时自动更新”（`wetypex.json` 字段 `auto_update`，默认开启）同时控制两层更新。
+设置“升级和反馈”页中的“有新版本时自动更新”（`wetypex.json` 字段 `auto_update`，默认开启）同时控制原版运行时和内置适配层更新器。使用 AUR、Nix 或 Flatpak 安装时，适配层由各自的渠道更新。
 
 “适配层更新 → 检查更新”会在设置内显示结果，关闭自动更新后仍可使用。Debian 或 Ubuntu 上会先读取已配置的 APT 索引。APT 提供较新版本时，按提示使用 APT 升级；普通手动安装的 deb 仍可通过 GitHub Release 检查并打开下载页。检查本身不会刷新系统索引、下载安装包或启动原版核心切换。
 
@@ -101,7 +101,7 @@ fcitx5-wetypex-setup --update --version <版本> --download --accept-upstream-li
 | 检查内容 | 已安装兼容清单的默认档案是否已安装 | GitHub 上是否有比当前适配层更高的完整正式版本 |
 | 检查频率 | 每天最多一次；失败后约一小时重试 | 每天最多一次；失败后约一小时重试 |
 | 执行动作 | 后台准备，空闲时切换 | 下载对应的软件包并按 `SHA256SUMS` 核对，桌面通知中的“安装更新”调用系统授权界面 |
-| Nix | 照常工作 | 关闭，由 Nix 配置更新 |
+| AUR、Nix、Flatpak | 由设置和内置更新器管理 | 分别使用 AUR 助手、Nix 配置或 `flatpak update` |
 
 适配层升级后，更新器下一次运行时会重新检查原版运行时，不受上次检查时间限制。单机模式不影响这两项检查；希望完全停止更新相关联网时，请关闭此开关。
 
@@ -113,9 +113,9 @@ fcitx5-wetypex-setup --update --version <版本> --download --accept-upstream-li
 
 ### 适配层软件包的选择与校验
 
-本仓库构建的更新器默认查询 [WeTypeX-Next Releases](https://github.com/FengYing1314/WeTypeX-Next/releases)。如果公开列表为空，设置页会提示暂无公开版本，后台按正常周期再检查。旧安装使用原有更新源，切换维护分支需要手动安装一次目标适配层。
+本仓库构建的更新器默认查询 [WeTypeX-Next Releases](https://github.com/FengYing1314/WeTypeX-Next/releases)。如果公开列表为空，设置页会提示暂无公开版本，后台按正常周期再检查。从旧包名升级、从其他维护分支切换或从项目软件源迁移，请参阅[从旧包名迁移](installation.md#从旧包名迁移)。
 
-更新器跳过草稿和预发布版本，只考虑同时包含本机软件包和 `SHA256SUMS` 的完整发布，从中选择版本号最高的一个。因此重建历史版本或尚未上传完成的发布不会影响选择。本机软件包按 `/etc/os-release` 的发行版类型（Arch、Debian/Ubuntu、Fedora）和 CPU 架构确定；Debian 系 glibc 低于 2.35 时选择 legacy deb。
+更新器跳过草稿和预发布版本，只考虑同时包含本机软件包和 `SHA256SUMS` 的完整发布，从中选择版本号最高的一个。本机软件包按 `/etc/os-release` 的发行版类型（Arch、Debian/Ubuntu、Fedora）和 CPU 架构确定。Debian 系 glibc 低于 2.35 时选择 legacy deb。`3.0.4.702-3` 过渡版识别两种包名，可以升级到 `fcitx5-wetypex-next`。换到新包后，后续更新使用新包名。
 
 下载前，更新器先取得 `SHA256SUMS` 中该软件包的 SHA-256；缓存中已有散列相符的同名软件包时直接复用，否则下载并核对，不符即丢弃。通过核对的软件包保存在 `~/.cache/fcitx5-wetypex/updates/`，同一软件包成功提示后只通知一次。
 

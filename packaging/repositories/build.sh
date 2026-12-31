@@ -3,6 +3,11 @@
 set -euo pipefail
 export LC_ALL=C.UTF-8 HOME=/tmp/home GNUPGHOME=/tmp/home/.gnupg
 base=https://fengying1314.github.io/WeTypeX-Next
+native_package=$(cat /input/package-name)
+case "$native_package" in
+    fcitx5-wetypex|fcitx5-wetypex-next) ;;
+    *) printf '无效的软件包名：%s\n' "$native_package" >&2; exit 1 ;;
+esac
 mkdir -p -m 700 "$GNUPGHOME"
 gpg --batch --import
 gpg --batch --dearmor -o /tmp/trusted.gpg /src/packaging/keys/wetypex-next.asc
@@ -31,8 +36,8 @@ done
 
 # 两种 deb 使用同一包名，各自独立的 suite 避免混装。
 mkdir -p apt/pool/{stable,legacy}
-cp /input/native/fcitx5-wetypex_*.deb apt/pool/stable/
-cp /input/native/fcitx5-wetypex-legacy_*.deb apt/pool/legacy/
+cp /input/native/"$native_package"_*.deb apt/pool/stable/
+cp /input/native/"$native_package"-legacy_*.deb apt/pool/legacy/
 for suite in stable legacy; do
     (
         cd apt
@@ -101,4 +106,5 @@ REPO
 [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
 cp /src/data/icons/hicolor/128x128/apps/fcitx5-wetypex.png icon.png
 sed -e "s|@BASE@|$base|g" -e "s|@TAG@|$RELEASE_TAG|g" -e "s|@KEY@|$key|g" \
+    -e "s|@NATIVE_PACKAGE@|$native_package|g" \
     /src/packaging/repositories/index.html >index.html

@@ -11,13 +11,15 @@
       packageFor = system: (import nixpkgs {
         inherit system;
         overlays = [ self.overlays.default ];
-      }).fcitx5-wetypex;
+      }).fcitx5-wetypex-next;
     in
     {
       overlays.default = final: _prev: {
-        fcitx5-wetypex = final.callPackage ./nix/package.nix { src = self.outPath; };
+        fcitx5-wetypex-next = final.callPackage ./nix/package.nix { src = self.outPath; };
+        fcitx5-wetypex = final.fcitx5-wetypex-next;
       };
       packages = forSystems (system: let wetypex = packageFor system; in {
+        fcitx5-wetypex-next = wetypex;
         fcitx5-wetypex = wetypex;
         default = wetypex;
       });

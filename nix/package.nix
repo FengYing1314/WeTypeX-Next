@@ -114,7 +114,7 @@ let
   };
 in
 stdenv.mkDerivation {
-  pname = "fcitx5-wetypex";
+  pname = "fcitx5-wetypex-next";
   inherit version;
   src = lib.cleanSourceWith {
     inherit src;

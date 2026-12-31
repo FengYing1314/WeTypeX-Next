@@ -15,7 +15,8 @@ fi
 pacman -Syu "${flags[@]}"
 # 用正式版同名包提供真实依赖和文件，检查切换时的冲突声明。
 pacman -U "${flags[@]}" "${native[0]}"
-version=$(pacman -Q fcitx5-wetypex | cut -d ' ' -f2)
+read -r native_name version < <(pacman -Qp "${native[0]}")
+pacman -Q "$native_name"
 useradd -m builder
 cd /home/builder
 cp /input/aur/PKGBUILD /input/aur/*.install /input/native/*.pkg.tar.zst .
@@ -30,11 +31,13 @@ pkg=$(runuser -u builder -- makepkg --packagelist)
 bsdtar -xOf "$pkg" .PKGINFO > /tmp/pkginfo
 grep -Fx "arch = $arch" /tmp/pkginfo
 grep -Fx 'conflict = fcitx5-wetypex' /tmp/pkginfo
+grep -Fx 'conflict = fcitx5-wetypex-next' /tmp/pkginfo
 grep -Fx "provides = fcitx5-wetypex=${version%-*}" /tmp/pkginfo
+grep -Fx "provides = fcitx5-wetypex-next=${version%-*}" /tmp/pkginfo
 
-pacman -R --noconfirm fcitx5-wetypex
+pacman -R --noconfirm "$native_name"
 pacman -U "${flags[@]}" "$pkg"
 pacman -Qk "$name"
-pacman -T fcitx5-wetypex
+pacman -T fcitx5-wetypex fcitx5-wetypex-next
 test -s "/usr/share/licenses/$name/LICENSE"
 grep -Fx 'PACKAGE_UPDATES = False' /usr/bin/fcitx5-wetypex-update

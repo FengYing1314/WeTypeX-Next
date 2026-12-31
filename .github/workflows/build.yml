@@ -167,7 +167,7 @@ jobs:
             --packager deb --target dist/debian/
           test "$(dpkg-deb -f dist/debian/*.deb Version)" = "$version-$revision"
           cd dist/debian
-          sha256sum fcitx5-wetypex_*.deb > SHA256SUMS
+          sha256sum *.deb > SHA256SUMS
       - uses: ./.github/actions/voice-sample
       - name: 在旧基线上运行真实原版核心与 TLS 通道
         run: |
@@ -194,7 +194,7 @@ jobs:
         with:
           name: fcitx5-wetypex-jammy-deb
           path: |
-            dist/debian/fcitx5-wetypex_*.deb
+            dist/debian/*_amd64.deb
             dist/debian/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
@@ -250,6 +250,7 @@ jobs:
         run: |
           version=$(sed -n 's/^project([^ ]* VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)
           revision=$(sed -n 's/^pkgrel=//p' packaging/PKGBUILD.in)
+          native_package=$(sed -n 's/^pkgname=//p' packaging/PKGBUILD.in)
           sed -e "s|@WETYPEX_VERSION@|$version|g" \
             -e "s|@WETYPEX_RELEASE@|$revision|g" \
             -e "s|@WETYPEX_STAGE@|$PWD/dist/ubuntu20-root|g" \
@@ -260,7 +261,7 @@ jobs:
             -e 's/libjson-c5/libjson-c4/' \
             packaging/nfpm.yaml > dist/nfpm-focal.yaml
           "$(go env GOPATH)/bin/nfpm" package --config dist/nfpm-focal.yaml --packager deb \
-            --target "dist/ubuntu20/fcitx5-wetypex-legacy_${version}-${revision}_amd64.deb"
+            --target "dist/ubuntu20/${native_package}-legacy_${version}-${revision}_amd64.deb"
           test "$(dpkg-deb -f dist/ubuntu20/*.deb Version)" = "$version-$revision"
           cd dist/ubuntu20
           sha256sum *.deb > SHA256SUMS

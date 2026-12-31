@@ -5,15 +5,15 @@ import hashlib
 from pathlib import Path
 import shutil
 
-from publish_release import read_asset, remote_manifest, retry, target_commit
+from publish_release import read_asset, release_source, remote_manifest, retry
 from update_upstream import pages, release_files, release_version
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHES = ('x86_64', 'aarch64')
 
 
-def select_release(tag):
-    required = release_files(tag)
+def select_release(tag, package_name):
+    required = release_files(tag, package_name)
     releases = retry(lambda: pages('/releases'))
     public = [r for r in releases if not r['draft'] and not r['prerelease']]
     current = next((r for r in public if r['tag_name'] == tag), None)
@@ -28,14 +28,13 @@ def select_release(tag):
     return current
 
 
-def render_aur(directory, tag, manifest):
-    release_files(tag)
+def render_aur(directory, tag, package_name, manifest):
     version, revision = tag[1:].split('-')
     template = ROOT / 'packaging/aur'
     text = (template / 'PKGBUILD.in').read_text()
-    values = {'VERSION': version, 'REVISION': revision}
+    values = {'VERSION': version, 'REVISION': revision, 'NATIVE_PACKAGE': package_name}
     for arch in ARCHES:
-        values[arch.upper()] = manifest[f'fcitx5-wetypex-{tag[1:]}-{arch}.pkg.tar.zst']
+        values[arch.upper()] = manifest[f'{package_name}-{tag[1:]}-{arch}.pkg.tar.zst']
     for key, value in values.items():
         placeholder = f'@{key}@'
         if text.count(placeholder) != 1:
@@ -47,12 +46,12 @@ def render_aur(directory, tag, manifest):
 
 
 def prepare(tag, directory):
-    release = select_release(tag)
+    sha, package_name = release_source(tag)
+    release = select_release(tag, package_name)
     if release is None:
         print('A newer stable release exists. Skipping historical release.')
         return
-    sha = target_commit(tag)
-    manifest = remote_manifest(release, tag)
+    manifest = remote_manifest(release, tag, package_name)
     if not manifest:
         raise ValueError('release digests do not match SHA256SUMS')
     native = directory / 'native'
@@ -65,9 +64,10 @@ def prepare(tag, directory):
         if hashlib.sha256(data).hexdigest() != manifest[name]:
             raise ValueError('download checksum mismatch: ' + name)
         (native / name).write_bytes(data)
-    if target_commit(tag) != sha:
+    if release_source(tag) != (sha, package_name):
         raise ValueError('release tag moved during preparation')
-    render_aur(directory / 'aur', tag, manifest)
+    render_aur(directory / 'aur', tag, package_name, manifest)
+    (directory / 'package-name').write_text(package_name + '\n')
     (directory / 'commit').write_text(sha + '\n')
     print('Verified', tag, sha)
 

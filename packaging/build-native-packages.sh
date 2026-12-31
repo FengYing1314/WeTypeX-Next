@@ -74,4 +74,4 @@ sed -e "s|@WETYPEX_VERSION@|$version|g" \
     -e 's/libjson-c5/libjson-c4/' \
     "$project_root/packaging/nfpm.yaml" >"$output/nfpm-ubuntu20.yaml"
 nfpm package --config "$output/nfpm-ubuntu20.yaml" --packager deb \
-    --target "$output/ubuntu20/fcitx5-wetypex-legacy_${version}-${revision}_${package_arch}.deb"
+    --target "$output/ubuntu20/${native_package}-legacy_${version}-${revision}_${package_arch}.deb"

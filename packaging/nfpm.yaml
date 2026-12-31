@@ -1,4 +1,4 @@
-name: fcitx5-wetypex
+name: fcitx5-wetypex-next
 arch: amd64
 platform: linux
 version: "@WETYPEX_VERSION@"
@@ -18,6 +18,12 @@ contents:
     type: tree
 overrides:
   deb:
+    provides:
+      - fcitx5-wetypex (= @WETYPEX_VERSION@-@WETYPEX_RELEASE@)
+    conflicts:
+      - fcitx5-wetypex
+    replaces:
+      - fcitx5-wetypex
     suggests:
       - zenity | kdialog
     depends:
@@ -52,6 +58,10 @@ overrides:
       - libnotify-bin
       - pkexec | policykit-1
   rpm:
+    provides:
+      - fcitx5-wetypex = @WETYPEX_VERSION@-@WETYPEX_RELEASE@
+    replaces:
+      - fcitx5-wetypex
     suggests:
       - (zenity or kdialog)
     depends:

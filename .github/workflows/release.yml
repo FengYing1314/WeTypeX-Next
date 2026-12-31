@@ -93,21 +93,24 @@ jobs:
               cp -a /src/dist/arch /tmp/arch
               chown -R builder:builder /tmp/arch
               su builder -c "cd /tmp/arch && makepkg -C -f --noconfirm"
-              cp /tmp/arch/fcitx5-wetypex-[0-9]*-x86_64.pkg.tar.zst /out/arch/
+              cp /tmp/arch/*.pkg.tar.zst /out/arch/
             '
 
       - name: 生成便携归档与校验和
         shell: bash
         run: |
           version=${RELEASE_TAG#v}
+          native_package=$(sed -n 's/^pkgname=//p' packaging/PKGBUILD.in)
+          test "$(dpkg-deb -f dist/debian/*.deb Package)" = "$native_package"
+          test "$(dpkg-deb -f dist/ubuntu20/*.deb Package)" = "$native_package"
           test "$(dpkg-deb -f dist/debian/*.deb Version)" = "$version"
           test "$(dpkg-deb -f dist/ubuntu20/*.deb Version)" = "$version"
-          rpm_version=$(docker run --rm -v "$PWD/dist:/out:ro" wetypex-build-fedora \
-            bash -euc 'rpm -qp --queryformat "%{VERSION}-%{RELEASE}" /out/fedora/*.rpm')
-          test "$rpm_version" = "$version"
-          arch_version=$(tar --zstd -xOf dist/arch/*.pkg.tar.zst .PKGINFO | \
-            sed -n 's/^pkgver = //p')
-          test "$arch_version" = "$version"
+          rpm_package=$(docker run --rm -v "$PWD/dist:/out:ro" wetypex-build-fedora \
+            bash -euc 'rpm -qp --queryformat "%{NAME} %{VERSION}-%{RELEASE}" /out/fedora/*.rpm')
+          test "$rpm_package" = "$native_package $version"
+          arch_metadata=$(tar --zstd -xOf dist/arch/*.pkg.tar.zst .PKGINFO)
+          test "$(sed -n 's/^pkgname = //p' <<< "$arch_metadata")" = "$native_package"
+          test "$(sed -n 's/^pkgver = //p' <<< "$arch_metadata")" = "$version"
           tar --zstd -C dist/debian-root -cf \
             "dist/fcitx5-wetypex-${version}-linux-x86_64.tar.zst" .
 
@@ -127,11 +130,11 @@ jobs:
         with:
           name: fcitx5-wetypex-x86_64-packages
           path: |
-            dist/arch/fcitx5-wetypex-*-x86_64.pkg.tar.zst
+            dist/arch/*-x86_64.pkg.tar.zst
             dist/arch/fcitx5-wetypex-*.tar.gz
-            dist/debian/fcitx5-wetypex_*_amd64.deb
-            dist/ubuntu20/fcitx5-wetypex-legacy_*_amd64.deb
-            dist/fedora/fcitx5-wetypex-*.x86_64.rpm
+            dist/debian/*_amd64.deb
+            dist/ubuntu20/*-legacy_*_amd64.deb
+            dist/fedora/*.x86_64.rpm
             dist/fcitx5-wetypex-*-linux-x86_64.tar.zst
             dist/release-source-x86_64.json
           if-no-files-found: error

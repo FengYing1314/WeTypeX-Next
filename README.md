@@ -6,7 +6,7 @@
 <h1 align="center">WeTypeX-Next</h1>
 
 <p align="center">
-  在 Linux 上通过 Fcitx5 使用微信输入法。基于 WeTypeX，由社区独立维护。
+  将微信输入法 macOS 版的原版输入核心接入 Linux 上的 Fcitx5。基于 WeTypeX，由社区独立维护。
 </p>
 
 <p align="center">
@@ -16,158 +16,74 @@
 </p>
 
 <p align="center">
-  <a href="docs/installation.md#从源码构建">源码构建</a> ·
+  <a href="#安装">安装</a> ·
   <a href="docs/README.md">使用文档</a> ·
   <a href="https://github.com/FengYing1314/WeTypeX-Next/releases">版本发布</a> ·
   <a href="https://github.com/FengYing1314/WeTypeX-Next/issues">问题反馈</a> ·
   <a href="https://github.com/FengYing1314/WeTypeX-Next/discussions">社区讨论</a>
 </p>
 
+## 安装
+
+WeTypeX-Next 分发开源适配层，支持 x86-64 和 ARM64。装好适配层后，通过[首次设置](#首次设置)从微信输入法官方渠道准备原版运行时。
+
+| 系统或环境 | 安装方式 |
+| --- | --- |
+| Arch Linux、Arch Linux ARM 及衍生版 | 从 AUR 安装二进制包，或使用[项目签名软件源](https://fengying1314.github.io/WeTypeX-Next/)的原生包 |
+| Debian 12/13、Ubuntu 22.04/24.04/26.04 | 使用项目 `stable` 软件源或下载[标准 deb](docs/installation.md#标准-deb) |
+| Ubuntu 20.04 | 先准备兼容的稳定版 Fcitx5，再安装 [legacy deb](docs/installation.md#ubuntu-2004-legacy-deb) |
+| Fedora | 使用项目 DNF 软件源或下载 [RPM 包](docs/installation.md#fedora-与兼容的-rpm-发行版) |
+| NixOS | 将 `fcitx5-wetypex-next` 加入 [Fcitx5 的 NixOS 配置](docs/installation.md#nixos) |
+| Flatpak 版 Fcitx5 | 从项目软件源安装 [WeTypeX 扩展](docs/flatpak.md#安装和首次设置)，再按扩展说明准备运行时 |
+
+Arch 用户已安装 `paru` 时，可安装使用本项目预编译包的 AUR 版本。
+
+```bash
+paru -S fcitx5-wetypex-next-bin
+```
+
+也可选择 AUR 源码包 `fcitx5-wetypex-next`。AUR 二进制包、源码包和项目原生包按所选渠道安装其中一种即可。包与渠道的区别见 [AUR 说明](docs/installation.md#aur)。
+
+手动安装时，到 [Releases](https://github.com/FengYing1314/WeTypeX-Next/releases/latest) 选择 `fcitx5-wetypex-next` 对应的格式和架构，并按 `SHA256SUMS` 校验。文件名、安装命令、[源码构建](docs/installation.md#从源码构建)和[便携归档](docs/installation.md#便携归档)见[安装指南](docs/installation.md#选择发行格式)。旧 CPU 如需兼容执行，参阅 [CPU 要求](docs/architecture.md#cpu-指令集与兼容执行)和 [ARM64 支持](docs/arm64.md)。
+
 > [!NOTE]
-> 从原项目或其他维护分支迁移时，请先手动安装一次 [WeTypeX-Next 正式版](https://github.com/FengYing1314/WeTypeX-Next/releases/latest)，再重启 Fcitx5。已有配置和用户词库可继续使用，升级与回退见[运行时更新指南](docs/runtime-updates.md)。
+> 已安装 `fcitx5-wetypex` 的用户可通过旧包名过渡版接收更名提示，也可直接安装对应的新包。按[迁移步骤](docs/installation.md#从旧包名迁移)换包并重启 Fcitx5，即可继续使用本机配置、词库和配对身份。
 
-## 项目来源与维护
+## 首次设置
 
-[panxuc](https://github.com/panxuc) 创建了 [WeTypeX](https://github.com/panxuc/fcitx5-wetypex)，让 Linux 用户可以在 Fcitx5 中使用微信输入法的原版核心。原项目于 2026 年 12 月 14 日宣布停止开发和维护。感谢 panxuc 和每一位贡献者，也感谢帮助[恢复提交历史](https://github.com/FengYing1314/fcitx5-wetypex/pull/2)的社区成员。
+1. 安装适配层后重启 Fcitx5。在 KDE Plasma Wayland 上，从「系统设置 → 键盘 → 虚拟键盘」依次选择「无」和「Fcitx 5」，每次都应用，或注销后重新登录。在 X11 或由用户独立启动 Fcitx5 的会话中，运行 `fcitx5 -r -d`。 [重启说明](docs/installation.md#重启-fcitx5)
+2. 打开 Fcitx5 配置，将 **WeTypeX** 添加到输入法列表。
+3. 打开 WeTypeX 完整设置，在「升级和反馈」点击「下载并更新原版核心」。阅读并接受微信输入法的许可后继续。 [微信输入法软件许可及服务协议](https://z.weixin.qq.com/web/agreement)
 
-我们从原项目停更前的[最后一次提交](https://github.com/FengYing1314/WeTypeX-Next/commit/4fa35324affddfacb7ea13fa92b34a927056d80c)继续开发，保留原始提交、作者署名和 [MIT 许可](LICENSE)。我们会改进日常输入体验，适配不同的 Linux 桌面和新版输入核心，并维护安装包与更新渠道。欢迎其他维护分支的开发者一起讨论问题、分享修复。
+也可以用日常桌面账号在终端准备运行时，再重启 Fcitx5 并添加 WeTypeX。
 
-WeTypeX-Next 由社区独立维护和发布，与原作者及腾讯均无隶属关系。为兼容已有安装，软件包名仍为 `fcitx5-wetypex`，Fcitx5 中的输入法名称仍为 **WeTypeX**，配置和用户数据目录保持不变。
+```bash
+fcitx5-wetypex-setup --download --accept-upstream-license
+```
 
-> [!IMPORTANT]
-> 本项目只分发开源适配层。使用前请阅读并遵守微信输入法的许可协议。原版运行时由用户从腾讯官方渠道获取，联网服务可能包含遥测。各功能的验证情况和限制见[功能状态](docs/feature-status.md)。
+原版核心下载完成后，切到 WeTypeX 输入 `nihao`，确认候选能正常显示。可用 `fcitx5-wetypex-setup --check` 检查核心和资源，离线环境请参阅[官方 ZIP 导入步骤](docs/runtime-updates.md#离线准备)。
 
 ## 功能概览
 
 | 能力 | Linux 集成方式 |
 | --- | --- |
-| 全拼、双拼、五笔 | 原版输入核心与词典生成候选 |
-| 智能拼写与云候选 | 原版本地候选与云候选合并，云端新增候选带 ☁ 标记 |
-| 微信表情 | 在可识别的微信客户端中推荐，候选显示用户本机提取的原图；普通 emoji 照常可用 |
-| Fcitx5 输入体验 | 原生输入法插件、内嵌预编辑、分页与选词 |
-| 账户与设备 | 官方六位匹配码、确认配对、设备组和功能开关 |
-| 跨设备剪贴板 | 文字与原始 PNG 图片双向同步 |
-| 个人词库与常用语 | 原版词库与常用语支持设备组同步，另可导入[仅在本机使用的扩展词库](docs/configuration.md#本地扩展词库) |
-| 语音输入 | PipeWire/PulseAudio 流式采集；默认原版在线识别，可按需下载腾讯、X-ASR、Qwen3-ASR、FireRedASR2 或 Fun-ASR-Nano 模型用于本地离线识别 |
-| 问 AI | `=` 打开本地预览，编辑确认后发送问题并在独立窗口显示回答 |
-| 隔空传送 | 官方传输码与二维码，原版 Flurry 局域网与 WXP2P 直连/中继通道 |
+| 全拼、双拼、五笔 | 使用原版核心生成候选，支持内嵌预编辑、分页和选词 |
+| 智能拼写与云候选 | 联网并完成设备配对后可用云候选，云端新增项带 ☁ 标记 |
+| 表情 | 普通 emoji 照常可用。可识别的微信客户端还可推荐微信表情 |
+| 设备与剪贴板 | 六位匹配码配对，设备组可双向同步文字和 PNG 图片 |
+| 个人词库与常用语 | 设备组同步处于预览阶段，全拼可使用[本地扩展词库](docs/configuration.md#本地扩展词库) |
+| 语音输入 | 默认使用原版在线识别，也可下载微信输入法官方或第三方模型进行本地识别 |
+| 问 AI | `=` 打开本地预览，编辑确认后发送问题 |
+| 隔空传送 | 支持传输码和二维码。与 Mac 双向传输已实测，手机主动邀请仍待验证 |
 | V 模式 | 计算、剪贴板、常用语和符号快捷栏 |
 
-每项功能的验证程度见[功能状态](docs/feature-status.md)。日常桌面验证主要在 Arch Linux、KDE Plasma 和 Wayland 上进行；CI 另在多个发行版容器中安装软件包并运行真实原版核心检查。
+日常桌面验证主要在 Arch Linux 的 KDE Plasma Wayland 会话中进行。CI 在 Ubuntu 和 Debian 容器中验证软件包安装及设置窗口，并在构建基线环境中运行真实原版核心。各项能力的验证范围见[功能状态](docs/feature-status.md)。
 
 ## 工作方式
 
-WeTypeX-Next 将开源适配层与原版运行时分开安装。
+适配层包含 Fcitx5 插件、兼容宿主、设置界面和命令行工具。首次设置时，从微信输入法官方渠道下载兼容档案，校验 SHA-256，再将原版输入核心、词典和资源准备到用户目录。当前默认核心为 3.0.4.702，隔空传送、语音 VAD 和部分界面资源来自 2.2.3.657。
 
-- **适配层**：本仓库构建的开源软件包，包括 Fcitx5 插件、ABI 兼容宿主、设置界面和辅助命令。由包管理器或 Nix 安装。
-- **原版运行时**：首次设置时从微信输入法官方下载服务获取的专有组件，校验 SHA-256 后保存在用户目录。WeTypeX-Next 的源码包和软件包都不含这些二进制文件或资源。
-
-当前默认原版输入核心为 3.0.4.702；隔空传送模块、语音 VAD 和界面资源继续取自经过验证的 2.2.3.657 安装包。可选离线语音另行下载官方识别模型。设置中的“原版输入核心”版本只表示核心，适配层版本独立显示。
-
-```text
-应用程序
-   │ Fcitx5 input context
-   ▼
-WeTypeX 插件 ────────── 候选、预编辑、快捷键、剪贴板
-   │ 私有管道
-   ▼
-受限引擎宿主 ───────── 原版输入核心、词典与 Flurry/WXP2P 文件通道
-   │                    │
-   │ Linux ABI 适配      └─ 用户词库 / 常用语
-   ▼
-原版业务服务 ────────── 云候选、配对、同步、语音、AI
-```
-
-输入宿主和账户命令运行在受限子进程中：原生包使用 Bubblewrap，Flatpak 扩展使用 Flatpak 子沙箱。密码输入框不会进入原版核心、剪贴板记录或 AI。详见[架构说明](docs/architecture.md)。
-
-## 安装
-
-- **从源码构建**可按[安装指南](docs/installation.md#从源码构建)准备依赖。NixOS 用户请使用[本仓库的 flake](docs/installation.md#nixos)。
-- **测试构建**见 [GitHub Actions](https://github.com/FengYing1314/WeTypeX-Next/actions/workflows/build.yml)。使用 Flatpak 版 Fcitx5 时，请参阅[扩展安装说明](docs/flatpak.md)。
-- **正式安装包**以[本仓库的 Releases](https://github.com/FengYing1314/WeTypeX-Next/releases) 为准。也可添加[项目签名软件源](https://fengying1314.github.io/WeTypeX-Next/)，使用 Pacman、APT、DNF 或 Flatpak 安装和更新。
-
-下列命令仅演示各格式的安装方法。请先取得对应软件包，再将示例中的文件名替换为实际文件名。
-
-### Arch Linux
-
-可以通过 AUR 安装，支持 x86_64 和 aarch64：
-
-| 软件包 | 安装方式 |
-| --- | --- |
-| [fcitx5-wetypex-next-bin](https://aur.archlinux.org/packages/fcitx5-wetypex-next-bin) | 使用上游预编译包 |
-| [fcitx5-wetypex-next](https://aur.archlinux.org/packages/fcitx5-wetypex-next) | 从源码编译 |
-
-```bash
-# 二进制包
-paru -S fcitx5-wetypex-next-bin
-
-# 或从源码编译
-paru -S fcitx5-wetypex-next
-```
-
-也可以从 Releases 下载对应架构的软件包安装：
-
-```bash
-sudo pacman -U ./fcitx5-wetypex-3.0.4.702-3-x86_64.pkg.tar.zst   # ARM64: ...-aarch64.pkg.tar.zst
-```
-
-### Debian 与 Ubuntu
-
-标准包支持 Ubuntu 22.04 及更新版本、Debian 12/13。
-
-```bash
-sudo apt install ./fcitx5-wetypex_3.0.4.702-3_amd64.deb          # ARM64: ..._arm64.deb
-```
-
-### Ubuntu 20.04
-
-需先安装稳定版 Fcitx5 框架，见[安装指南](docs/installation.md#ubuntu-2004-legacy-deb)。
-
-```bash
-sudo apt install ./fcitx5-wetypex-legacy_3.0.4.702-3_amd64.deb   # ARM64: ..._arm64.deb
-```
-
-### Fedora 及兼容的 RPM 发行版
-
-```bash
-sudo dnf install ./fcitx5-wetypex-3.0.4.702-3.x86_64.rpm          # ARM64: ...aarch64.rpm
-```
-
-### 便携归档
-
-```bash
-sudo tar --zstd -C / -xf ./fcitx5-wetypex-3.0.4.702-3-linux-x86_64.tar.zst   # ARM64: ...-linux-aarch64.tar.zst
-```
-
-NixOS flake、源码构建、各格式的构建基线与依赖说明见[安装指南](docs/installation.md)。ARM64 的 CPU 要求和旧 CPU 兼容方式见 [ARM64 支持](docs/arm64.md)。
-
-## 首次设置
-
-1. 阅读并接受微信输入法的上游许可后，下载并准备默认原版运行时：
-
-   ```bash
-   fcitx5-wetypex-setup --download --accept-upstream-license
-   ```
-
-   离线环境可先导入官方 ZIP，步骤见[离线准备](docs/runtime-updates.md#离线准备)。
-
-2. 检查运行时和本地传输通道：
-
-   ```bash
-   fcitx5-wetypex-setup --check --transport
-   ```
-
-   命令以状态 0 退出，输出中 `core_ready` 为 `true`、`missing_runtime` 和 `missing_ui` 为空即表示准备完成。
-
-3. 重启 Fcitx5，让它加载新安装的插件：
-   - KDE Plasma Wayland：在“系统设置 → 键盘 → 虚拟键盘”中先选择“无”并应用，再选择“Fcitx 5”并应用；也可以注销后重新登录。
-   - X11 会话或非 KWin 托管的 Fcitx5：运行 `fcitx5 -r -d`。
-
-   原因和验证方法见[重启 Fcitx5](docs/installation.md#重启-fcitx5)。软件包安装完成时，终端也会打印这些步骤。
-
-4. 打开 `fcitx5-configtool`，把 **WeTypeX** 添加到当前输入法列表。
-
-配置、原版运行时、配对身份、词库和同步状态都保存在用户目录，与 `/usr` 下的适配层分离。升级适配层不会重建账户。
+云候选、设备同步、在线语音和问 AI 使用上游服务。可在设置的「输入」页开启单机模式，本地离线语音仍可用。内置更新检查可在「升级和反馈」中控制。 [联网设置](docs/configuration.md#输入) · [架构说明](docs/architecture.md)
 
 ## 日常使用
 
@@ -181,7 +97,7 @@ NixOS flake、源码构建、各格式的构建基线与依赖说明见[安装�
 | `Ctrl + Win + Shift` | 启动或结束语音输入 |
 | `Ctrl + Win` | 按住说话，松开结束 |
 
-全部快捷键、输入方式、外观和同步开关可在 `fcitx5-wetypex-settings` 或 Fcitx5 自带的输入法配置页中修改，说明见[配置参考](docs/configuration.md)和[按键与输入模式](docs/input-handling.md)。Hyprland 用户请参阅 [Hyprland 兼容](docs/hyprland.md)。
+运行 `fcitx5-wetypex-settings` 可打开完整设置，Fcitx5 的配置页也提供该入口。设备配对与同步开关在完整设置的「跨设备」页中。 [配置参考](docs/configuration.md) · [按键与输入模式](docs/input-handling.md) · [Hyprland 兼容](docs/hyprland.md)
 
 常用命令：
 
@@ -197,14 +113,14 @@ fcitx5-wetypex-account sync-now          # 请求同步个人词库与常用语
 
 ## 更新
 
-旧版 WeTypeX 和其他维护分支的更新器仍使用各自的更新源。切换到 WeTypeX-Next 需要先手动安装本仓库构建的适配层。
+- **适配层**按安装渠道更新。项目软件源使用 Pacman、APT 或 DNF，AUR 使用 AUR 助手，Nix 和 Flatpak 通过各自渠道更新。启用了内置更新器的原生包也可在设置里检查 Releases，下载并校验后提示安装。
+- **原版运行时**在用户目录内更新。新档案准备完成后，等输入、语音和其他请求结束再切换。回退与清理可在完整设置中操作。 [运行时更新指南](docs/runtime-updates.md)
 
-- **适配层**由包管理器管理。开启“有新版本时自动更新”后，WeTypeX-Next 默认每天检查一次[本仓库的正式版本](https://github.com/FengYing1314/WeTypeX-Next/releases)，下载并校验对应软件包，再通过系统授权界面安装。Nix 用户通过 Nix 配置更新适配层。
-- **原版运行时**在用户目录中更新，无需管理员授权。WeTypeX 只准备适配层兼容清单中列出的版本，并在输入、语音和请求结束后切换。
-
-首次升级到支持运行时热更新的适配层后，需要按上文方法重启一次 Fcitx5。手动更新、回退、清理和离线导入见[运行时更新、回退与清理](docs/runtime-updates.md)。
+更新或更换适配层软件包后，请[重启 Fcitx5](docs/installation.md#重启-fcitx5)。
 
 ## 数据目录
+
+原生安装使用以下默认路径。Flatpak 扩展使用自己的[配置和数据目录](docs/flatpak.md#更新和数据位置)。
 
 | 内容 | 默认位置 |
 | --- | --- |
@@ -245,6 +161,12 @@ fcitx5-diagnose | less
 - [报告问题或提交具体功能建议](https://github.com/FengYing1314/WeTypeX-Next/issues/new/choose)时，请附上安装来源、版本或提交号、系统环境及复现步骤。请先移除日志中的账户、设备码、剪贴板和输入内容。
 - 使用疑问、桌面配置和维护方向欢迎在 [Discussions](https://github.com/FengYing1314/WeTypeX-Next/discussions) 交流。
 - 提交代码或文档前请阅读[贡献指南](CONTRIBUTING.md)。安全问题请按[安全策略](SECURITY.md)私密报告。
+
+## 项目来源与维护
+
+[panxuc](https://github.com/panxuc) 创建了 [WeTypeX](https://github.com/panxuc/fcitx5-wetypex)，让 Linux 用户可以在 Fcitx5 中使用微信输入法的原版核心。原项目于 2026 年 12 月 14 日宣布停止开发和维护。感谢 panxuc 和每一位贡献者，也感谢帮助[恢复提交历史](https://github.com/FengYing1314/fcitx5-wetypex/pull/2)的社区成员。
+
+我们从原项目停更前的[最后一次提交](https://github.com/FengYing1314/WeTypeX-Next/commit/4fa35324affddfacb7ea13fa92b34a927056d80c)继续开发，保留原始提交、作者署名和 [MIT 许可](LICENSE)。我们会改进日常输入体验，适配不同的 Linux 桌面和新版输入核心，并维护安装包与更新渠道。欢迎其他维护分支的开发者一起讨论问题、分享修复。
 
 ## 许可与声明
 

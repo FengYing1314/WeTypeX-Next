@@ -34,7 +34,7 @@ sudo pacman-key --lsign-key @KEY@</pre>
 SigLevel = Required DatabaseRequired
 Server = @BASE@/arch/$arch</pre>
   <p>同步仓库并更新系统，安装输入法。</p>
-  <pre>sudo pacman -Syu fcitx5-wetypex</pre>
+  <pre>sudo pacman -Syu @NATIVE_PACKAGE@</pre>
 </details>
 <details>
   <summary>Debian · Ubuntu</summary>
@@ -42,7 +42,7 @@ Server = @BASE@/arch/$arch</pre>
   <pre>sudo install -Dm644 wetypex-next.asc /etc/apt/keyrings/wetypex-next.asc
 echo 'deb [signed-by=/etc/apt/keyrings/wetypex-next.asc] @BASE@/apt stable main' | sudo tee /etc/apt/sources.list.d/wetypex-next.list
 sudo apt update
-sudo apt install fcitx5-wetypex</pre>
+sudo apt install @NATIVE_PACKAGE@</pre>
 </details>
 <details>
   <summary>Fedora · DNF</summary>
@@ -50,7 +50,7 @@ sudo apt install fcitx5-wetypex</pre>
   <pre>sudo rpm --import wetypex-next.asc
 curl -fLO @BASE@/wetypex-next.repo
 sudo install -Dm644 wetypex-next.repo /etc/yum.repos.d/wetypex-next.repo
-sudo dnf install fcitx5-wetypex</pre>
+sudo dnf install @NATIVE_PACKAGE@</pre>
 </details>
 <details>
   <summary>Flatpak 版 Fcitx5 扩展</summary>

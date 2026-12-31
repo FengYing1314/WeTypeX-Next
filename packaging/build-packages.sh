@@ -15,6 +15,8 @@ artifacts() {
        -name 'fcitx5-wetypex-*.rpm' -o \
        -name 'fcitx5-wetypex_*.deb' -o \
        -name 'fcitx5-wetypex-legacy_*.deb' -o \
+       -name 'fcitx5-wetypex-next_*.deb' -o \
+       -name 'fcitx5-wetypex-next-legacy_*.deb' -o \
        -name 'fcitx5-wetypex-*.pkg.tar.zst' \) \
     "$@"
 }

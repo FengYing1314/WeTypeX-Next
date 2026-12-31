@@ -159,9 +159,10 @@ jobs:
         run: |
           PYTHONPATH=tools python3 - <<'PY'
           import os
-          from prepare_distribution import select_release, target_commit
+          from prepare_distribution import release_source, select_release
           tag = os.environ['RELEASE_TAG']
-          if not select_release(tag) or target_commit(tag) != os.environ['SOURCE']:
+          source, package_name = release_source(tag)
+          if not select_release(tag, package_name) or source != os.environ['SOURCE']:
               raise SystemExit('Release superseded or tag changed, refusing deployment')
           PY
       - uses: actions/deploy-pages@v5

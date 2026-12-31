@@ -102,15 +102,15 @@ gh workflow run release.yml --ref main \
 
 ### 发布物
 
-每个版本包含以下 12 个文件：
+从 `v3.0.4.702-4` 起，Arch、deb 和 rpm 的包名为 `fcitx5-wetypex-next`，正式版包含下表中的 12 个文件。标准和 legacy deb 使用相同的包名，文件名中的 `-legacy` 用于区分构建基线。
 
 | 文件 | 架构 |
 | --- | --- |
 | `fcitx5-wetypex-<版本>.tar.gz`（源码包） | 通用 |
-| `fcitx5-wetypex-<版本>-<修订>-{x86_64,aarch64}.pkg.tar.zst` | 两种 |
-| `fcitx5-wetypex_<版本>-<修订>_{amd64,arm64}.deb` | 两种 |
-| `fcitx5-wetypex-legacy_<版本>-<修订>_{amd64,arm64}.deb` | 两种 |
-| `fcitx5-wetypex-<版本>-<修订>.{x86_64,aarch64}.rpm` | 两种 |
+| `fcitx5-wetypex-next-<版本>-<修订>-{x86_64,aarch64}.pkg.tar.zst` | 两种 |
+| `fcitx5-wetypex-next_<版本>-<修订>_{amd64,arm64}.deb` | 两种 |
+| `fcitx5-wetypex-next-legacy_<版本>-<修订>_{amd64,arm64}.deb` | 两种 |
+| `fcitx5-wetypex-next-<版本>-<修订>.{x86_64,aarch64}.rpm` | 两种 |
 | `fcitx5-wetypex-<版本>-<修订>-linux-{x86_64,aarch64}.tar.zst` | 两种 |
 | `SHA256SUMS` | 以上全部文件的 SHA-256 |
 
@@ -118,12 +118,18 @@ gh workflow run release.yml --ref main \
 
 1. 核对标签与源码版本、修订号一致，不一致时直接失败。
 2. 在原生 ARM64 运行器上构建全部 ARM64 软件包，在 x86-64 上构建其余格式和源码包。
-3. 运行 `tools/update_upstream.py --verify-release-dir dist --tag <标签>`：确认 11 个发布文件齐全、无重复或空文件，并逐个核对 deb、rpm 和 Arch 包内记录的版本与架构，以及便携归档中引擎宿主的 ELF 架构。全部通过后才写入 `SHA256SUMS`。
+3. 在发布标签对应的源码中运行 `tools/update_upstream.py --verify-release-dir dist --tag <标签>`，确认 11 个发布文件齐全、无重复或空文件，并逐个核对 deb、rpm 和 Arch 包内记录的包名、版本与架构，以及便携归档中引擎宿主的 ELF 架构。全部通过后才写入 `SHA256SUMS`。GitHub 发布流程以已校验的标签提交确定包名。
 4. 发布到 GitHub Release：
    - 该标签的发布已完整公开时，保留现有文件和校验和，不再上传；
    - 已有未完成的发布时，先转为草稿再覆盖上传；不存在时以草稿创建；
    - 上传完成后才公开草稿。存在更高版本的正式发布时，本次发布不标记为“最新”，重建历史版本不会影响用户看到的最新版本；
    - 公开后再次确认发布完整。
+
+### 包名迁移
+
+1. 先公开过渡版 `v3.0.4.702-3`。它以 `fcitx5-wetypex` 安装，内置更新器能识别两种包名。确认当前旧版能发现并安装过渡版，并等签名软件源同步任务成功完成。
+2. 从旧版经由过渡版试装 `v3.0.4.702-4`。确认过渡版能提示迁移，包管理器已接管为 `fcitx5-wetypex-next`，并重启 Fcitx5 检查输入配置、词库及配对身份。过渡版软件源已同步、试装也通过后再推送改名版标签。APT 项目源用户显式安装新包以完成迁移。 [用户迁移步骤](installation.md#从旧包名迁移)
+3. 后续发行采用新包名。复核或恢复历史发布时，使用待发布标签对应的提交、原有文件名与校验和。
 
 ### 软件源与 AUR
 
@@ -131,6 +137,7 @@ gh workflow run release.yml --ref main \
 
 - Pages 使用 GitHub Actions 部署。将 `package-signing` 环境限制在 `main`，在环境机密 `LINUX_SIGNING_SUBKEY` 中配置与[公钥](../packaging/keys/wetypex-next.asc)匹配的 ASCII 装甲签名子密钥。主密钥保留在发布环境之外。
 - `packaging/aur/PKGBUILD.in` 使用 Release 的双架构 Arch 包及各自的 SHA-256，生成 `fcitx5-wetypex-next-bin`。无 AUR 凭据时仍提供签名构建文件。在 AUR 账号登记专用公钥，并在上述环境配置 `AUR_NEXT_BIN_SSH_KEY` 后，后续正式发布会自动同步。不会修改原项目的 AUR 包。
+- AUR 源码包与项目 Pacman 软件源使用同一包名 `fcitx5-wetypex-next`。启用项目源后，Pacman 可能从项目源更新已安装的同名 AUR 包。
 - AUR 仅在内容变化时普通推送。仅修改 AUR 打包逻辑时可使用 `1.1` 等子修订号，重跑 `1` 时保留较新的子修订。
 
 手动重试时指定已公开的正式版。省略 `-F dry_run=false` 只验证，不上线。加上 `-F only_aur=true` 只同步 AUR。
@@ -159,9 +166,9 @@ gh workflow run distribution.yml --ref main -f tag=v<版本>-<修订> -F dry_run
 
 请按目标 Deepin/UOS 版本实际提供的依赖选择包：标准 deb 要求 glibc 2.35+，legacy deb 要求 glibc 2.31+，两者都要求稳定版 Fcitx5 5.0.14+、fcitx5-qt 5.0.10+ 和 LibIME 1.0.11+。发行版名称不能代替依赖检查，低于这些基线的系统需要单独适配。
 
-正式投递前，在目标系统上用包管理器安装 deb，确认依赖可从其仓库解析，并验证首次运行时设置、添加输入法、候选上屏、V 快捷栏、升级与卸载。投递材料包括软件包、对应 SHA-256、图标、设置和候选界面截图，以及首次设置说明。商店版本沿用 `fcitx5-wetypex` 包名和项目版本，便于与现有安装互相升级。
+正式投递前，在目标系统上用包管理器安装 deb，确认依赖可从其仓库解析，并验证首次运行时设置、添加输入法、候选上屏、V 快捷栏、升级与卸载。投递材料包括软件包、对应 SHA-256、图标、设置和候选界面截图，以及首次设置说明。商店投递使用原生 deb 的包名 `fcitx5-wetypex-next` 和项目版本。
 
-星火官方的 [Git Releases 自动更新服务](https://gitee.com/spark-building-service/github) 可以跟随本仓库的 Release 更新。其 `file_list` 使用文件名模板：标准包为 `fcitx5-wetypex_{version}_amd64.deb`（ARM64 为 `_arm64.deb`），legacy 包为 `fcitx5-wetypex-legacy_{version}_amd64.deb`；`{version}` 是去掉 `v` 前缀、包含打包修订号的完整版本。请在目标系统验证后为每个架构选定其中一种包，不要同时配置两套模板。
+星火的 Git Releases 自动更新服务可以跟随本仓库的 Release 更新。标准包的 `file_list` 模板为 `fcitx5-wetypex-next_{version}_amd64.deb`（ARM64 为 `_arm64.deb`），legacy 包为 `fcitx5-wetypex-next-legacy_{version}_amd64.deb`。`{version}` 是去掉 `v` 前缀、包含打包修订号的完整版本。请在目标系统验证后为每个架构只选一种包。 [Git Releases 自动更新服务](https://gitee.com/spark-building-service/github)
 
 仓库提供两套可直接交给该服务的配置：
 

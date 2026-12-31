@@ -281,7 +281,14 @@ def request_verification(branch, head, base, dry_run=False):
             dict(ref=branch, inputs=dict(expected_head=head, expected_base=base)))
 
 
-def release_files(tag):
+def source_package_name(pkgbuild):
+    match = re.search(r'^pkgname=(fcitx5-wetypex(?:-next)?)$', pkgbuild, re.M)
+    if not match:
+        raise ValueError('unexpected native package name in PKGBUILD.in')
+    return match[1]
+
+
+def release_files(tag, package_name):
     match = re.fullmatch(r'v(\d+\.\d+\.\d+\.\d+)-(\d+)', tag)
     if not match:
         raise ValueError('invalid adapter release tag')
@@ -289,10 +296,10 @@ def release_files(tag):
     release = core + '-' + revision
     result = {'SHA256SUMS', 'fcitx5-wetypex-' + core + '.tar.gz'}
     for native, deb in (('x86_64', 'amd64'), ('aarch64', 'arm64')):
-        result.update((f'fcitx5-wetypex-{release}-{native}.pkg.tar.zst',
-                       f'fcitx5-wetypex_{release}_{deb}.deb',
-                       f'fcitx5-wetypex-legacy_{release}_{deb}.deb',
-                       f'fcitx5-wetypex-{release}.{native}.rpm',
+        result.update((f'{package_name}-{release}-{native}.pkg.tar.zst',
+                       f'{package_name}_{release}_{deb}.deb',
+                       f'{package_name}-legacy_{release}_{deb}.deb',
+                       f'{package_name}-{release}.{native}.rpm',
                        f'fcitx5-wetypex-{release}-linux-{native}.tar.zst'))
     return result
 
@@ -301,9 +308,10 @@ def release_complete(tag):
     release = optional_api('/releases/tags/' + tag)
     if not release or release['draft'] or release['prerelease']:
         return False
-    from publish_release import remote_manifest
+    from publish_release import release_source, remote_manifest
     try:
-        return remote_manifest(release, tag) is not None
+        _, package_name = release_source(tag)
+        return remote_manifest(release, tag, package_name) is not None
     except (ValueError, OSError):
         return False
 
@@ -564,10 +572,10 @@ def release_policy(tag):
     print(json.dumps(dict(make_latest='false' if newer else 'legacy', newer_release_exists=newer)))
 
 
-def verify_release_directory(directory, tag):
+def verify_release_directory(directory, tag, package_name):
     """Validate every distributed architecture, then write one checksum manifest."""
     root = Path(directory).resolve()
-    names = release_files(tag) - {'SHA256SUMS'}
+    names = release_files(tag, package_name) - {'SHA256SUMS'}
     files = {}
     for parent in (root, *(root / name for name in ('arch', 'debian', 'ubuntu20', 'fedora'))):
         for path in parent.glob('fcitx5-wetypex*'):
@@ -583,23 +591,26 @@ def verify_release_directory(directory, tag):
         if name.endswith('.deb'):
             arch = 'arm64' if name.endswith('_arm64.deb') else 'amd64'
             actual = [subprocess.check_output(['dpkg-deb', '-f', str(path), field], text=True).strip()
-                      for field in ('Version', 'Architecture')]
-            if actual != [expected, arch]:
+                      for field in ('Package', 'Version', 'Architecture')]
+            if actual != [package_name, expected, arch]:
                 raise ValueError('Debian package metadata mismatch: ' + name)
         elif name.endswith('.rpm'):
             arch = 'aarch64' if name.endswith('.aarch64.rpm') else 'x86_64'
-            command = (['rpm', '-qp', '--queryformat', '%{VERSION}-%{RELEASE}\n%{ARCH}', str(path)]
+            query = '%{NAME}\n%{VERSION}-%{RELEASE}\n%{ARCH}'
+            command = (['rpm', '-qp', '--queryformat', query, str(path)]
                        if shutil.which('rpm') else
                        ['docker', 'run', '--rm', '-v', str(root) + ':/out:ro',
                         'wetypex-build-fedora', 'rpm', '-qp', '--queryformat',
-                        '%{VERSION}-%{RELEASE}\n%{ARCH}', '/out/' + str(path.relative_to(root))])
+                        query, '/out/' + str(path.relative_to(root))])
             actual = subprocess.check_output(command, text=True).strip().splitlines()
-            if actual != [expected, arch]:
+            if actual != [package_name, expected, arch]:
                 raise ValueError('RPM package metadata mismatch: ' + name)
         elif name.endswith('.pkg.tar.zst'):
             content = subprocess.check_output(['tar', '--zstd', '-xOf', str(path), '.PKGINFO'], text=True)
             arch = 'aarch64' if name.endswith('-aarch64.pkg.tar.zst') else 'x86_64'
-            if ('pkgver = ' + expected) not in content.splitlines() or ('arch = ' + arch) not in content.splitlines():
+            actual = [re.findall(rf'^{field} = (.+)$', content, re.M)
+                      for field in ('pkgname', 'pkgver', 'arch')]
+            if actual != [[package_name], [expected], [arch]]:
                 raise ValueError('Arch package metadata mismatch: ' + name)
         elif name.endswith('.tar.zst'):
             binary = subprocess.check_output(['tar', '--zstd', '-xOf', str(path),
@@ -652,9 +663,13 @@ def main():
         release_policy(args.release_policy)
         return
     if args.verify_release_dir:
-        if not args.tag:
+        if not args.tag or not args.tag.startswith('v') or not release_version(args.tag):
             parser.error('--verify-release-dir requires --tag')
-        verify_release_directory(args.verify_release_dir, args.tag)
+        recipe = (ROOT / 'packaging/PKGBUILD.in').read_text()
+        built_tag = 'v' + '-'.join(re.findall(r'^pkg(?:ver|rel)=([0-9.]+)$', recipe, re.M))
+        if args.tag != built_tag:
+            parser.error('--tag must match the package version and revision in this checkout')
+        verify_release_directory(args.verify_release_dir, args.tag, source_package_name(recipe))
         return
     if args.publish:
         parser.error('--publish requires --complete-run')
