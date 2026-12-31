@@ -48,7 +48,7 @@ Pacman 从已配置的仓库解析依赖，包括 Fcitx5、LibIME、Qt 6、Bubbl
 
 ### AUR
 
-以下两个软件包均支持 x86_64 和 aarch64，由社区维护，跟随正式版更新。
+以下两个软件包均支持 x86_64 和 aarch64，由社区维护。AUR 的版本以其软件包页面为准，当前正式版可从项目签名软件源或 Releases 获取。
 
 - [fcitx5-wetypex-next-bin](https://aur.archlinux.org/packages/fcitx5-wetypex-next-bin)：使用 Releases 中的预编译包，无需本地编译。
 - [fcitx5-wetypex-next](https://aur.archlinux.org/packages/fcitx5-wetypex-next)：使用正式版源码在本机编译。

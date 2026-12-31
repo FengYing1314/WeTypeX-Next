@@ -29,14 +29,14 @@ WeTypeX-Next 分发开源适配层，支持 x86-64 和 ARM64。装好适配层�
 
 | 系统或环境 | 安装方式 |
 | --- | --- |
-| Arch Linux、Arch Linux ARM 及衍生版 | 从 AUR 安装二进制包，或使用[项目签名软件源](https://fengying1314.github.io/WeTypeX-Next/)的原生包 |
+| Arch Linux、Arch Linux ARM 及衍生版 | 使用[项目签名软件源](https://fengying1314.github.io/WeTypeX-Next/)的原生包，也可从 AUR 安装 |
 | Debian 12/13、Ubuntu 22.04/24.04/26.04 | 使用项目 `stable` 软件源或下载[标准 deb](docs/installation.md#标准-deb) |
 | Ubuntu 20.04 | 先准备兼容的稳定版 Fcitx5，再安装 [legacy deb](docs/installation.md#ubuntu-2004-legacy-deb) |
 | Fedora | 使用项目 DNF 软件源或下载 [RPM 包](docs/installation.md#fedora-与兼容的-rpm-发行版) |
 | NixOS | 将 `fcitx5-wetypex-next` 加入 [Fcitx5 的 NixOS 配置](docs/installation.md#nixos) |
 | Flatpak 版 Fcitx5 | 从项目软件源安装 [WeTypeX 扩展](docs/flatpak.md#安装和首次设置)，再按扩展说明准备运行时 |
 
-Arch 用户已安装 `paru` 时，可安装使用本项目预编译包的 AUR 版本。
+Arch 用户已安装 `paru` 时，可安装使用本项目预编译包的 AUR 版本。要安装当前正式版，请以项目签名软件源或 Releases 为准。AUR 的版本以其包页面为准。
 
 ```bash
 paru -S fcitx5-wetypex-next-bin
